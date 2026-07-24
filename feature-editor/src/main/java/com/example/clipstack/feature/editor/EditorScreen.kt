@@ -90,6 +90,14 @@ fun EditorScreen(
     var durationMs by remember { mutableLongStateOf(0L) }
     var isSeeking by remember { mutableStateOf(false) }
 
+    // Track trim positions (fractions 0..1 of total duration)
+    var mainStart by remember { mutableFloatStateOf(0.00f) }
+    var mainEnd by remember { mutableFloatStateOf(1.00f) }
+    var gameStart by remember { mutableFloatStateOf(0.00f) }
+    var gameEnd by remember { mutableFloatStateOf(0.70f) }
+    var subStart by remember { mutableFloatStateOf(0.20f) }
+    var subEnd by remember { mutableFloatStateOf(0.75f) }
+
     // Poll playback position
     LaunchedEffect(Unit) {
         while (isActive) {
@@ -369,9 +377,28 @@ fun EditorScreen(
                 ) {
                     // Tracks (determine the height)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TimelineTrack("MAIN VIDEO", "Morning Vlog.mp4", Violet, 0.02f, 0.88f)
-                        TimelineTrack("GAMEPLAY", "Gameplay clip", Green, 0.02f, 0.68f)
-                        TimelineTrack("SUBTITLES", "Subscribe!", Amber, 0.20f, 0.55f)
+                        TimelineTrack("MAIN VIDEO", "Morning Vlog.mp4", Violet,
+                            startFraction = mainStart, endFraction = mainEnd,
+                            onStartChange = { mainStart = it },
+                            onEndChange = { mainEnd = it },
+                            onDragEnd = { start, _ ->
+                                videoEngine.seekTo((start * durationMs).toLong())
+                            },
+                        )
+                        TimelineTrack("GAMEPLAY", "Gameplay clip", Green,
+                            startFraction = gameStart, endFraction = gameEnd,
+                            onStartChange = { gameStart = it },
+                            onEndChange = { gameEnd = it },
+                            onDragEnd = { start, _ ->
+                                videoEngine.seekTo((start * durationMs).toLong())
+                            },
+                        )
+                        TimelineTrack("SUBTITLES", "Subscribe!", Amber,
+                            startFraction = subStart, endFraction = subEnd,
+                            onStartChange = { subStart = it },
+                            onEndChange = { subEnd = it },
+                            onDragEnd = { _, _ -> },
+                        )
                     }
 
                     // Playhead overlay — matchParentSize so it doesn't expand the Box
@@ -384,10 +411,11 @@ fun EditorScreen(
                                 .fillMaxHeight()
                                 .background(Cyan.copy(alpha = 0.9f)),
                         )
+                        // Diamond at the top of the tracks
                         Box(
                             modifier = Modifier
-                                .offset(x = playheadX - 5.dp, y = (-4).dp)
-                                .size(10.dp)
+                                .offset(x = playheadX - 4.dp, y = (-2).dp)
+                                .size(8.dp)
                                 .rotate(45f)
                                 .background(Cyan),
                         )
@@ -434,9 +462,13 @@ private fun TimelineTrack(
     clipName: String,
     color: Color,
     startFraction: Float,
-    widthFraction: Float,
+    endFraction: Float,
+    onStartChange: (Float) -> Unit,
+    onEndChange: (Float) -> Unit,
+    onDragEnd: (start: Float, end: Float) -> Unit,
 ) {
     val colors = LocalClipStackColors.current
+    val handleThreshold = 40f // px — touch zone for detecting edge drag
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -457,26 +489,71 @@ private fun TimelineTrack(
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
-                .height(28.dp)
+                .height(32.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(color.copy(alpha = 0.10f)),
-        ) {
-            val barWidth = maxWidth * widthFraction
-            val barOffset = maxWidth * startFraction
+                .background(color.copy(alpha = 0.10f))
+                .pointerInput(startFraction, endFraction) {
+                    val trackW = size.width.toFloat()
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val touchX = down.position.x
+                        val startPx = trackW * startFraction
+                        val endPx = trackW * endFraction
 
+                        // Decide: drag start handle, end handle, or whole clip
+                        val distStart = kotlin.math.abs(touchX - startPx)
+                        val distEnd = kotlin.math.abs(touchX - endPx)
+                        val insideClip = touchX in startPx..endPx
+
+                        val mode = when {
+                            distStart < handleThreshold && distStart <= distEnd -> DragMode.START
+                            distEnd < handleThreshold && distEnd < distStart -> DragMode.END
+                            insideClip -> DragMode.MOVE
+                            else -> null
+                        }
+
+                        if (mode != null) {
+                            val clipWidth = endFraction - startFraction
+                            drag(down.id) { change ->
+                                val frac = (change.position.x / trackW).coerceIn(0f, 1f)
+                                when (mode) {
+                                    DragMode.START -> onStartChange(frac.coerceAtMost(endFraction - 0.03f))
+                                    DragMode.END -> onEndChange(frac.coerceAtLeast(startFraction + 0.03f))
+                                    DragMode.MOVE -> {
+                                        val center = frac
+                                        val half = clipWidth / 2f
+                                        val newStart = (center - half).coerceAtLeast(0f)
+                                        val newEnd = (newStart + clipWidth).coerceAtMost(1f)
+                                        onStartChange(newEnd - clipWidth)
+                                        onEndChange(newEnd)
+                                    }
+                                }
+                                change.consume()
+                            }
+                            onDragEnd(startFraction, endFraction)
+                        }
+                    }
+                },
+        ) {
+            val clipStartDp = maxWidth * startFraction
+            val clipWidthDp = maxWidth * (endFraction - startFraction)
+
+            // Clip bar
             Box(
                 modifier = Modifier
-                    .offset(x = barOffset)
-                    .width(barWidth)
+                    .offset(x = clipStartDp)
+                    .width(clipWidthDp.coerceAtLeast(8.dp))
                     .fillMaxHeight()
-                    .padding(vertical = 3.dp)
+                    .padding(vertical = 2.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .background(color),
-                contentAlignment = Alignment.CenterStart,
             ) {
+                // Clip name text
                 Text(
                     text = clipName,
-                    modifier = Modifier.padding(horizontal = 8.dp),
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 14.dp, end = 14.dp),
                     color = Color.White,
                     fontSize = 8.sp,
                     fontFamily = FontFamily.Monospace,
@@ -484,10 +561,46 @@ private fun TimelineTrack(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+
+                // Left handle grip
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 3.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    repeat(3) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 2.dp, height = 6.dp)
+                                .clip(RoundedCornerShape(1.dp))
+                                .background(Color.White.copy(alpha = 0.55f)),
+                        )
+                    }
+                }
+
+                // Right handle grip
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 3.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    repeat(3) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 2.dp, height = 6.dp)
+                                .clip(RoundedCornerShape(1.dp))
+                                .background(Color.White.copy(alpha = 0.55f)),
+                        )
+                    }
+                }
             }
         }
     }
 }
+
+private enum class DragMode { START, END, MOVE }
 
 // ─── Bottom Toolbar Item ─────────────────────────────────────────────────────
 
