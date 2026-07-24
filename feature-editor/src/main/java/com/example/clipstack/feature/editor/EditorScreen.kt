@@ -487,9 +487,11 @@ fun EditorScreen(
                         }
                     }
 
-                    // Playhead overlay — matchParentSize so it doesn't expand the Box
+                    // Playhead overlay — aligned to the track bars (after 64dp label + 8dp gap)
                     BoxWithConstraints(modifier = Modifier.matchParentSize()) {
-                        val playheadX = maxWidth * clampedProg
+                        val trackStart = 72.dp // 64dp label + 8dp spacing
+                        val trackWidth = maxWidth - trackStart
+                        val playheadX = trackStart + trackWidth * clampedProg
                         Box(
                             modifier = Modifier
                                 .offset(x = playheadX - 1.dp)
