@@ -31,14 +31,17 @@ abstract class BaseRenderer : VideoEngine {
                 eglCore?.releaseSurface(eglSurface)
                 eglSurface = EGL14.EGL_NO_SURFACE
             }
-            if (eglCore == null) {
+            val isNewContext = eglCore == null
+            if (isNewContext) {
                 eglCore = EglCore()
             }
             if (!surface.isValid) return@runOnGLThread
             try {
                 eglSurface = eglCore!!.createWindowSurface(surface)
                 eglCore!!.makeCurrent(eglSurface)
-                onSurfaceCreated()
+                if (isNewContext) {
+                    onSurfaceCreated()
+                }
                 onSurfaceChanged(width, height)
             } catch (e: RuntimeException) {
                 android.util.Log.w("BaseRenderer", "Failed to create window surface", e)

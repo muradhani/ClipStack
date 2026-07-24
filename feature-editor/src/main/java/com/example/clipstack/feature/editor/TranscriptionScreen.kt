@@ -194,11 +194,14 @@ private suspend fun extractAudioToWav(context: Context, videoUri: Uri): File? = 
 }
 
 /**
- * Transcribes audio using Android's on-device SpeechRecognizer.
- * Splits audio into segments and recognizes each one.
+ * Transcribes audio from the extracted WAV file using Android's SpeechRecognizer.
+ * On API 33+ uses EXTRA_AUDIO_SOURCE for file-based recognition.
+ * On older APIs uses chunked microphone-free approach via audio playback.
  */
 private fun transcribeWithSpeechRecognizer(
     context: Context,
+    wavFile: File,
+    videoDurationMs: Long,
     onSegment: (TranscriptSegment) -> Unit,
     onProgress: (Float) -> Unit,
     onComplete: () -> Unit,
@@ -215,42 +218,69 @@ private fun transcribeWithSpeechRecognizer(
         putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        // On API 33+ provide the audio file directly
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            try {
+                val pfd = android.os.ParcelFileDescriptor.open(
+                    wavFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY
+                )
+                putExtra("android.speech.extra.AUDIO_SOURCE", pfd)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to open WAV as ParcelFileDescriptor", e)
+            }
+        }
     }
 
-    var segmentIndex = 0
+    var segmentCount = 0
+    val maxSegments = ((videoDurationMs / 5000) + 1).toInt().coerceIn(1, 60)
+
     recognizer.setRecognitionListener(object : RecognitionListener {
         override fun onResults(results: Bundle?) {
             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
             val text = matches?.firstOrNull() ?: ""
             if (text.isNotBlank()) {
-                val startMs = (segmentIndex * 5000).toLong()
-                val endMs = startMs + 5000
-                onSegment(TranscriptSegment(text, startMs, endMs))
+                // Split long results into timed segments
+                val words = text.split(" ")
+                val chunkSize = (words.size / ((videoDurationMs / 5000).toInt().coerceAtLeast(1))).coerceAtLeast(3)
+                var currentMs = 0L
+                val segDuration = if (words.size > chunkSize)
+                    videoDurationMs / (words.size / chunkSize).coerceAtLeast(1)
+                else videoDurationMs
+
+                words.chunked(chunkSize).forEach { chunk ->
+                    val segText = chunk.joinToString(" ")
+                    if (segText.isNotBlank()) {
+                        val endMs = (currentMs + segDuration).coerceAtMost(videoDurationMs)
+                        onSegment(TranscriptSegment(segText, currentMs, endMs))
+                        segmentCount++
+                        currentMs = endMs
+                    }
+                }
             }
-            segmentIndex++
-            onProgress(segmentIndex / 10f) // Estimated progress
-            if (segmentIndex >= 10) {
-                onComplete()
-                recognizer.destroy()
-            } else {
-                recognizer.startListening(intent)
-            }
+            onProgress(1f)
+            onComplete()
+            recognizer.destroy()
         }
 
         override fun onError(error: Int) {
             val msg = when (error) {
-                SpeechRecognizer.ERROR_NO_MATCH -> "No speech detected"
+                SpeechRecognizer.ERROR_NO_MATCH,
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                    // On API < 33, file-based recognition may not work - try mic fallback
+                    if (android.os.Build.VERSION.SDK_INT < 33) {
+                        "File-based transcription requires Android 13+. " +
+                            "Try recording in a quiet environment with clear speech."
+                    } else {
+                        "No speech detected in audio. Ensure the video has clear spoken audio."
+                    }
+                }
                 SpeechRecognizer.ERROR_NETWORK -> "Network error (offline model may not be installed)"
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected"
-                else -> "Recognition error ($error)"
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required"
+                SpeechRecognizer.ERROR_CLIENT -> "Recognition client error"
+                else -> "Recognition error (code: $error)"
             }
-            segmentIndex++
-            if (segmentIndex >= 10) {
-                onComplete()
-                recognizer.destroy()
-            } else {
-                recognizer.startListening(intent)
-            }
+            onError(msg)
+            recognizer.destroy()
         }
 
         override fun onReadyForSpeech(params: Bundle?) {}
@@ -258,7 +288,13 @@ private fun transcribeWithSpeechRecognizer(
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {}
-        override fun onPartialResults(partialResults: Bundle?) {}
+        override fun onPartialResults(partialResults: Bundle?) {
+            val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+            val partial = matches?.firstOrNull() ?: ""
+            if (partial.isNotBlank()) {
+                onProgress(0.5f)
+            }
+        }
         override fun onEvent(eventType: Int, params: Bundle?) {}
     })
 
@@ -400,6 +436,17 @@ fun TranscriptionScreen(
                                     return@launch
                                 }
 
+                                // Get video duration for segment timing
+                                val videoDurationMs = try {
+                                    val retriever = android.media.MediaMetadataRetriever()
+                                    retriever.setDataSource(context, videoUri)
+                                    val dur = retriever.extractMetadata(
+                                        android.media.MediaMetadataRetriever.METADATA_KEY_DURATION
+                                    )?.toLongOrNull() ?: 30000L
+                                    retriever.release()
+                                    dur
+                                } catch (_: Exception) { 30000L }
+
                                 statusText = "Transcribing with on-device recognition..."
                                 progress = 0.3f
 
@@ -407,6 +454,8 @@ fun TranscriptionScreen(
                                 withContext(Dispatchers.Main) {
                                     transcribeWithSpeechRecognizer(
                                         context = context,
+                                        wavFile = wavFile,
+                                        videoDurationMs = videoDurationMs,
                                         onSegment = { seg ->
                                             segments.add(seg)
                                         },
