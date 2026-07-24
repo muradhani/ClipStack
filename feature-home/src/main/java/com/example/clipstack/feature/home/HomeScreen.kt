@@ -113,8 +113,8 @@ fun HomeScreen(
                 // Decorative circle
                 Box(
                     modifier = Modifier
-                        .size(128.dp)
-                        .offset(x = 100.dp, y = (-32).dp)
+                        .size(96.dp)
+                        .offset(x = 110.dp, y = (-24).dp)
                         .clip(CircleShape)
                         .background(Cyan.copy(alpha = 0.25f))
                         .align(Alignment.TopEnd)

@@ -26,13 +26,24 @@ abstract class BaseRenderer : VideoEngine {
         this.width = width
         this.height = height
         runOnGLThread {
+            // Release existing surface first if re-attaching
+            if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                eglCore?.releaseSurface(eglSurface)
+                eglSurface = EGL14.EGL_NO_SURFACE
+            }
             if (eglCore == null) {
                 eglCore = EglCore()
             }
-            eglSurface = eglCore!!.createWindowSurface(surface)
-            eglCore!!.makeCurrent(eglSurface)
-            onSurfaceCreated()
-            onSurfaceChanged(width, height)
+            if (!surface.isValid) return@runOnGLThread
+            try {
+                eglSurface = eglCore!!.createWindowSurface(surface)
+                eglCore!!.makeCurrent(eglSurface)
+                onSurfaceCreated()
+                onSurfaceChanged(width, height)
+            } catch (e: RuntimeException) {
+                android.util.Log.w("BaseRenderer", "Failed to create window surface", e)
+                eglSurface = EGL14.EGL_NO_SURFACE
+            }
         }
     }
 
