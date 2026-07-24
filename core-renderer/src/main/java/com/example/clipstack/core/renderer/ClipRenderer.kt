@@ -2,6 +2,7 @@ package com.example.clipstack.core.renderer
 
 import android.content.Context
 import android.graphics.SurfaceTexture
+import android.media.MediaFormat
 import android.opengl.GLES30
 import android.view.Surface
 import com.example.clipstack.core.media.VideoExtractor
@@ -21,7 +22,15 @@ class ClipRenderer(
     private val oesRenderer = OesRenderer()
     private var textureId: Int = 0
     private val stMatrix = FloatArray(16)
-    
+
+    var videoWidth = 0
+        private set
+    var videoHeight = 0
+        private set
+
+    private var lastDecodedPtsUs = -1L
+    private var initialFrameDecoded = false
+
     @Volatile
     private var frameAvailable = false
 
@@ -31,6 +40,22 @@ class ClipRenderer(
         surfaceTexture?.setOnFrameAvailableListener(this)
 
         val extractor = VideoExtractor(context, clip.uri)
+
+        // Read video dimensions and rotation
+        val format = extractor.videoFormat
+        val w = format?.getInteger(MediaFormat.KEY_WIDTH) ?: 0
+        val h = format?.getInteger(MediaFormat.KEY_HEIGHT) ?: 0
+        val rotation = try {
+            if (format?.containsKey(MediaFormat.KEY_ROTATION) == true)
+                format.getInteger(MediaFormat.KEY_ROTATION) else 0
+        } catch (_: Exception) { 0 }
+
+        if (rotation == 90 || rotation == 270) {
+            videoWidth = h; videoHeight = w
+        } else {
+            videoWidth = w; videoHeight = h
+        }
+
         decoder = VideoDecoder(extractor, Surface(surfaceTexture))
         decoder?.start()
 
@@ -42,13 +67,27 @@ class ClipRenderer(
     }
 
     /**
-     * Renders a frame.
-     * @param advanceFrame if true, decodes the next frame; if false, redraws the last frame.
+     * Renders a frame, pacing decoding with the target playback time.
+     * @param targetTimeUs audio clock in µs. ≥0 = playing (decode to catch up), <0 = paused.
      */
-    fun render(modelMatrix: FloatArray, advanceFrame: Boolean = true): Long {
-        val timestamp = if (advanceFrame) {
-            decoder?.decodeFrame() ?: -1L
-        } else -1L
+    fun render(modelMatrix: FloatArray, targetTimeUs: Long = -1L): Long {
+        // Decode the first frame so the preview isn't blank
+        if (!initialFrameDecoded) {
+            val pts = decoder?.decodeFrame() ?: -1L
+            if (pts >= 0) {
+                lastDecodedPtsUs = pts
+                initialFrameDecoded = true
+            }
+        } else if (targetTimeUs >= 0 && lastDecodedPtsUs < targetTimeUs) {
+            // Decode up to 3 frames per render to catch up, then stop
+            var attempts = 0
+            while (lastDecodedPtsUs < targetTimeUs && attempts < 3) {
+                val pts = decoder?.decodeFrame() ?: break
+                if (pts < 0) break
+                lastDecodedPtsUs = pts
+                attempts++
+            }
+        }
 
         if (frameAvailable) {
             surfaceTexture?.updateTexImage()
@@ -57,11 +96,13 @@ class ClipRenderer(
         }
 
         oesRenderer.draw(textureId, stMatrix, modelMatrix)
-        return timestamp
+        return lastDecodedPtsUs
     }
 
     fun seekTo(positionUs: Long) {
         decoder?.seekTo(positionUs)
+        lastDecodedPtsUs = -1L
+        initialFrameDecoded = false
     }
 
     fun release() {
