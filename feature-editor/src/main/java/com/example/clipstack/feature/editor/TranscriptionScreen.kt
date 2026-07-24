@@ -191,21 +191,33 @@ private suspend fun extractAudioToWav(context: Context, videoUri: Uri): File? = 
     }
 }
 
-private const val VOSK_MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
-private const val VOSK_MODEL_DIR = "vosk-model-small-en-us-0.15"
+enum class TranscriptLanguage(val label: String, val modelDir: String, val modelUrl: String) {
+    ARABIC("العربية (Arabic)", "vosk-model-small-ar-0.22",
+        "https://alphacephei.com/vosk/models/vosk-model-small-ar-0.22.zip"),
+    ENGLISH("English", "vosk-model-small-en-us-0.15",
+        "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"),
+    FRENCH("Français", "vosk-model-small-fr-0.22",
+        "https://alphacephei.com/vosk/models/vosk-model-small-fr-0.22.zip"),
+    SPANISH("Español", "vosk-model-small-es-0.42",
+        "https://alphacephei.com/vosk/models/vosk-model-small-es-0.42.zip"),
+}
 
 /**
  * Downloads and extracts the Vosk model if not already present.
  */
-private suspend fun ensureVoskModel(context: Context, onProgress: (Float) -> Unit): File? = withContext(Dispatchers.IO) {
-    val modelDir = File(context.filesDir, VOSK_MODEL_DIR)
+private suspend fun ensureVoskModel(
+    context: Context,
+    language: TranscriptLanguage,
+    onProgress: (Float) -> Unit
+): File? = withContext(Dispatchers.IO) {
+    val modelDir = File(context.filesDir, language.modelDir)
     if (modelDir.exists() && modelDir.isDirectory && modelDir.listFiles()?.isNotEmpty() == true) {
         return@withContext modelDir
     }
 
     try {
         onProgress(0.05f)
-        val url = URL(VOSK_MODEL_URL)
+        val url = URL(language.modelUrl)
         val conn = url.openConnection()
         conn.connectTimeout = 15000
         conn.readTimeout = 30000
@@ -272,12 +284,13 @@ private suspend fun transcribeWithVosk(
     context: Context,
     wavFile: File,
     sampleRate: Int,
+    language: TranscriptLanguage,
     onSegment: (TranscriptSegment) -> Unit,
     onProgress: (Float) -> Unit,
     onError: (String) -> Unit,
 ) = withContext(Dispatchers.IO) {
     try {
-        val modelDir = ensureVoskModel(context) { p -> onProgress(p) }
+        val modelDir = ensureVoskModel(context, language) { p -> onProgress(p) }
         if (modelDir == null || !modelDir.exists()) {
             onError("Failed to download speech model. Check internet connection.")
             return@withContext
@@ -382,10 +395,11 @@ fun TranscriptionScreen(
 
     var isProcessing by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
-    var statusText by remember { mutableStateOf("Tap 'Generate' to auto-transcribe your video") }
+    var statusText by remember { mutableStateOf("Select language and tap 'Generate'") }
     val segments = remember { mutableStateListOf<TranscriptSegment>() }
     var editingIndex by remember { mutableStateOf(-1) }
     var editText by remember { mutableStateOf("") }
+    var selectedLanguage by remember { mutableStateOf(TranscriptLanguage.ARABIC) }
 
     Column(
         modifier = Modifier
@@ -486,6 +500,37 @@ fun TranscriptionScreen(
 
                 if (!isProcessing && segments.isEmpty()) {
                     Spacer(Modifier.height(16.dp))
+
+                    // Language selector
+                    Text("Language", color = colors.mu, fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TranscriptLanguage.entries.forEach { lang ->
+                            val isSelected = selectedLanguage == lang
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isSelected) Violet else colors.s2,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { selectedLanguage = lang },
+                            ) {
+                                Text(
+                                    lang.label,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                                    color = if (isSelected) Color.White else colors.mu,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
                     Button(
                         onClick = {
                             if (videoUri == null) {
@@ -507,13 +552,14 @@ fun TranscriptionScreen(
                                 // Read sample rate from WAV header
                                 val sampleRate = readWavSampleRate(wavFile)
 
-                                statusText = "Downloading speech model (first time only)..."
+                                statusText = "Downloading ${selectedLanguage.label} model (first time only)..."
                                 
                                 // Transcribe using Vosk (file-based, no microphone)
                                 transcribeWithVosk(
                                     context = context,
                                     wavFile = wavFile,
                                     sampleRate = sampleRate,
+                                    language = selectedLanguage,
                                     onSegment = { seg ->
                                         segments.add(seg)
                                     },
