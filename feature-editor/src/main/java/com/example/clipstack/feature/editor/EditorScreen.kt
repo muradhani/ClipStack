@@ -323,14 +323,15 @@ fun EditorScreen(
                                 val w = size.width.toFloat().coerceAtLeast(1f)
                                 progress = (down.position.x / w).coerceIn(0f, 1f)
                                 currentTimeMs = (progress * durationMs).toLong()
+                                videoEngine.seekTo(currentTimeMs)
 
                                 drag(down.id) { change ->
                                     progress = (change.position.x / w).coerceIn(0f, 1f)
                                     currentTimeMs = (progress * durationMs).toLong()
+                                    videoEngine.seekTo(currentTimeMs)
                                     change.consume()
                                 }
 
-                                videoEngine.seekTo(currentTimeMs)
                                 isSeeking = false
                             }
                         },
