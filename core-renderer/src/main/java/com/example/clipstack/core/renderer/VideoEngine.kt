@@ -21,4 +21,11 @@ interface VideoEngine {
     fun isPlaying(): Boolean = false
     fun getCurrentPositionMs(): Long = 0L
     fun getDurationMs(): Long = 0L
+
+    // Trim: fractions [0..1] of the full duration
+    fun setMainTrimFraction(start: Float, end: Float) {}
+
+    // Track info
+    fun hasGameplayVideo(): Boolean = false
+    fun hasSubtitles(): Boolean = false
 }
