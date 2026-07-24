@@ -1,0 +1,613 @@
+package com.example.clipstack.feature.export
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.clipstack.common.ui.components.BackBar
+import com.example.clipstack.common.ui.theme.Cyan
+import com.example.clipstack.common.ui.theme.Green
+import com.example.clipstack.common.ui.theme.LocalClipStackColors
+import com.example.clipstack.common.ui.theme.Violet
+import com.example.clipstack.common.ui.theme.VioletDark
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
+
+private data class QualityPreset(
+    val key: String,
+    val title: String,
+    val description: String,
+    val sizeLabel: String,
+    val icon: ImageVector
+)
+
+@Composable
+fun ExportScreen(
+    onBack: () -> Unit,
+    onExport: (resolution: String, fps: Int, quality: String) -> Unit
+) {
+    val colors = LocalClipStackColors.current
+    var resolution by remember { mutableStateOf("1080p") }
+    var fps by remember { mutableIntStateOf(60) }
+    var quality by remember { mutableStateOf("Best") }
+    var exporting by remember { mutableStateOf(false) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    var done by remember { mutableStateOf(false) }
+
+    val progressValue by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = 0.9f, stiffness = 180f),
+        label = "export-progress"
+    )
+
+    LaunchedEffect(exporting, resolution, fps, quality) {
+        if (!exporting) return@LaunchedEffect
+        progress = 0f
+        repeat(25) { step ->
+            delay(110)
+            progress = (step + 1) / 25f
+        }
+        exporting = false
+        done = true
+    }
+
+    val qualityPresets = remember {
+        listOf(
+            QualityPreset("Good", "Good", "Balanced quality for quick exports", "84 MB", Icons.Default.HighQuality),
+            QualityPreset("Best", "Best", "Sharper details with smooth playback", "128 MB", Icons.Default.AutoAwesome),
+            QualityPreset("Ultra", "Ultra", "Maximum bitrate for final delivery", "196 MB", Icons.Default.Bolt)
+        )
+    }
+
+    val estimatedSize = remember(resolution, fps, quality) {
+        when {
+            resolution == "1080p" && fps == 60 && quality == "Ultra" -> "196 MB"
+            resolution == "1080p" && fps == 60 -> "128 MB"
+            resolution == "1080p" && quality == "Ultra" -> "172 MB"
+            resolution == "1080p" -> "112 MB"
+            fps == 60 && quality == "Ultra" -> "142 MB"
+            fps == 60 -> "96 MB"
+            quality == "Ultra" -> "118 MB"
+            quality == "Best" -> "84 MB"
+            else -> "58 MB"
+        }
+    }
+
+    Scaffold(
+        containerColor = colors.bg,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            BackBar(
+                title = "Export",
+                onBack = onBack,
+                modifier = Modifier.statusBarsPadding()
+            )
+        }
+    ) { innerPadding ->
+        when {
+            done -> ExportDoneState(
+                modifier = Modifier.padding(innerPadding),
+                onSave = { done = false },
+                onShare = { done = false }
+            )
+
+            exporting -> ExportingState(
+                modifier = Modifier.padding(innerPadding),
+                progress = progressValue
+            )
+
+            else -> Column(
+                modifier = Modifier
+                    .padding(innerPadding)
+                    .fillMaxSize()
+                    .background(colors.bg)
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(22.dp)
+            ) {
+                ExportSectionLabel("RESOLUTION")
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    listOf("720p", "1080p").forEach { option ->
+                        ResolutionCard(
+                            modifier = Modifier.weight(1f),
+                            title = option,
+                            selected = resolution == option,
+                            onClick = { resolution = option }
+                        )
+                    }
+                }
+
+                ExportSectionLabel("FRAME RATE")
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    listOf(30, 60).forEach { option ->
+                        FpsChip(
+                            modifier = Modifier.weight(1f),
+                            label = "$option fps",
+                            selected = fps == option,
+                            onClick = { fps = option }
+                        )
+                    }
+                }
+
+                ExportSectionLabel("QUALITY PRESET")
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = colors.s1
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        qualityPresets.forEachIndexed { index, preset ->
+                            QualityRow(
+                                preset = preset,
+                                selected = quality == preset.key,
+                                onClick = { quality = preset.key }
+                            )
+                            if (index != qualityPresets.lastIndex) {
+                                HorizontalDivider(color = colors.border)
+                            }
+                        }
+                    }
+                }
+
+                FileSizeCard(
+                    estimatedSize = estimatedSize,
+                    duration = if (fps == 60) "00:42 · 60FPS" else "00:42 · 30FPS"
+                )
+
+                Button(
+                    onClick = {
+                        done = false
+                        exporting = true
+                        onExport(resolution, fps, quality)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(58.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Brush.horizontalGradient(listOf(Violet, VioletDark))),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Export $resolution · ${fps}fps",
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResolutionCard(
+    modifier: Modifier = Modifier,
+    title: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = LocalClipStackColors.current
+    val tint = if (selected) Violet else colors.mu
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(22.dp),
+        color = if (selected) Violet.copy(alpha = 0.14f) else colors.s1,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .border(1.dp, if (selected) Violet else colors.border, RoundedCornerShape(22.dp))
+                .clickable(onClick = onClick)
+                .padding(18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) Violet.copy(alpha = 0.18f) else colors.s2),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.DesktopWindows,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Text(
+                text = title,
+                color = colors.tx,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+private fun FpsChip(
+    modifier: Modifier = Modifier,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = LocalClipStackColors.current
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(18.dp),
+        color = if (selected) Cyan.copy(alpha = 0.12f) else colors.s1
+    ) {
+        Row(
+            modifier = Modifier
+                .border(1.dp, if (selected) Cyan else colors.border, RoundedCornerShape(18.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Speed,
+                contentDescription = null,
+                tint = if (selected) Cyan else colors.mu,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = label,
+                color = colors.tx,
+                fontWeight = FontWeight.Medium,
+                fontSize = 14.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun QualityRow(
+    preset: QualityPreset,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = LocalClipStackColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (selected) colors.s2 else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 14.dp, horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(CircleShape)
+                .background(if (selected) Violet.copy(alpha = 0.18f) else colors.s2),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = preset.icon,
+                contentDescription = null,
+                tint = if (selected) Violet else colors.mu,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = preset.title,
+                color = colors.tx,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = preset.description,
+                color = colors.mu,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = preset.sizeLabel,
+            color = if (selected) Violet else colors.mu,
+            fontSize = 12.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun FileSizeCard(
+    estimatedSize: String,
+    duration: String
+) {
+    val colors = LocalClipStackColors.current
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = colors.s1
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "ESTIMATED FILE SIZE",
+                color = colors.mu,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 1.2.sp
+            )
+            Text(
+                text = estimatedSize,
+                color = colors.tx,
+                fontSize = 28.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = duration,
+                color = Cyan,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExportingState(
+    modifier: Modifier = Modifier,
+    progress: Float
+) {
+    val colors = LocalClipStackColors.current
+    val percentage = (progress * 100).roundToInt()
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.bg)
+            .padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = colors.s1,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Encoding video...",
+                        color = colors.tx,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 18.sp
+                    )
+                    Text(
+                        text = "$percentage%",
+                        color = Violet,
+                        fontSize = 15.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(colors.s3)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progress.coerceIn(0f, 1f))
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Brush.horizontalGradient(listOf(Violet, Cyan)))
+                    )
+                }
+                Text(
+                    text = "Optimizing bitrate and packaging frames for export.",
+                    color = colors.mu,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExportDoneState(
+    modifier: Modifier = Modifier,
+    onSave: () -> Unit,
+    onShare: () -> Unit
+) {
+    val colors = LocalClipStackColors.current
+    val scale by animateFloatAsState(
+        targetValue = 1f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 240f),
+        label = "done-check"
+    )
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.bg)
+            .padding(horizontal = 24.dp)
+            .navigationBarsPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(96.dp)
+                .scale(scale)
+                .clip(CircleShape)
+                .background(Green.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(CircleShape)
+                    .background(Green),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(34.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(24.dp))
+        Text(
+            text = "Export Complete!",
+            color = colors.tx,
+            fontSize = 28.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Your video is ready to save or share with your audience.",
+            color = colors.mu,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            modifier = Modifier.widthIn(max = 280.dp)
+        )
+        Spacer(modifier = Modifier.height(28.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Button(
+                onClick = onSave,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(54.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.s1, contentColor = colors.tx)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Save", fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Button(
+                onClick = onShare,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(54.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Violet, contentColor = Color.White)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Share", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExportSectionLabel(title: String) {
+    val colors = LocalClipStackColors.current
+    Text(
+        text = title,
+        color = colors.mu,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 1.4.sp
+    )
+}

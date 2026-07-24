@@ -4,22 +4,27 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.*
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.clipstack.common.ui.theme.ClipStackTheme
 import com.example.clipstack.core.renderer.VideoEngine
-import com.example.clipstack.feature.home.HomeScreen
+import com.example.clipstack.core.renderer.CompositionEngine
 import com.example.clipstack.feature.editor.EditorScreen
+import com.example.clipstack.feature.editor.SubtitleScreen
+import com.example.clipstack.feature.export.ExportScreen
+import com.example.clipstack.feature.home.HomeScreen
+import com.example.clipstack.feature.home.SplashScreen
+import com.example.clipstack.feature.project.LayoutSelectionScreen
+import com.example.clipstack.feature.project.MediaPickerScreen
+import com.example.clipstack.feature.settings.SettingsScreen
 import org.koin.android.ext.android.inject
 
 import android.Manifest
 import android.os.Build
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.LaunchedEffect
-import com.example.clipstack.core.renderer.CompositionEngine
-import com.example.clipstack.feature.project.MediaPickerScreen
-import com.example.clipstack.feature.project.LayoutSelectionScreen
 
 class MainActivity : ComponentActivity() {
 
@@ -27,24 +32,34 @@ class MainActivity : ComponentActivity() {
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissions ->
-        // Handle results
-    }
+    ) { }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        
         requestPermissions()
 
         setContent {
-            ClipStackTheme {
+            val systemDark = isSystemInDarkTheme()
+            var isDark by remember { mutableStateOf(systemDark) }
+
+            ClipStackTheme(darkTheme = isDark) {
                 val navController = rememberNavController()
-                NavHost(navController = navController, startDestination = "home") {
+
+                NavHost(navController = navController, startDestination = "splash") {
+                    composable("splash") {
+                        SplashScreen(
+                            onFinished = {
+                                navController.navigate("home") {
+                                    popUpTo("splash") { inclusive = true }
+                                }
+                            }
+                        )
+                    }
                     composable("home") {
                         HomeScreen(
                             onNewProject = { navController.navigate("picker") },
-                            onOpenSettings = { /* navController.navigate("settings") */ }
+                            onOpenSettings = { navController.navigate("settings") }
                         )
                     }
                     composable("picker") {
@@ -60,7 +75,9 @@ class MainActivity : ComponentActivity() {
                         LayoutSelectionScreen(
                             onLayoutSelected = { layout ->
                                 (videoEngine as? CompositionEngine)?.setLayout(layout)
-                                navController.navigate("editor")
+                                navController.navigate("editor") {
+                                    popUpTo("home")
+                                }
                             },
                             onBack = { navController.popBackStack() }
                         )
@@ -69,7 +86,34 @@ class MainActivity : ComponentActivity() {
                         EditorScreen(
                             videoEngine = videoEngine,
                             onBack = { navController.popBackStack() },
-                            onExport = { /* navController.navigate("export") */ }
+                            onExport = { navController.navigate("export") },
+                            onLayout = { navController.navigate("layout") },
+                            onGameplay = { navController.navigate("picker") },
+                            onSubtitles = { navController.navigate("subtitles") }
+                        )
+                    }
+                    composable("subtitles") {
+                        SubtitleScreen(
+                            onBack = { navController.popBackStack() },
+                            onSave = { text, style, color, posY ->
+                                (videoEngine as? CompositionEngine)?.addSubtitle(text)
+                                navController.popBackStack()
+                            }
+                        )
+                    }
+                    composable("export") {
+                        ExportScreen(
+                            onBack = { navController.popBackStack() },
+                            onExport = { _, _, _ ->
+                                // Export logic handled inside ExportScreen
+                            }
+                        )
+                    }
+                    composable("settings") {
+                        SettingsScreen(
+                            onBack = { navController.popBackStack() },
+                            isDarkTheme = isDark,
+                            onToggleTheme = { isDark = !isDark }
                         )
                     }
                 }
