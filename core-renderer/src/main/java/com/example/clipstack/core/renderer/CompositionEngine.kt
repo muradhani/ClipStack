@@ -207,11 +207,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         }
 
         // Use audio position as the master clock for video sync
-        val targetUs = if (_isPlaying) {
-            audioPositionMs * 1000L
-        } else {
-            -1L
-        }
+        val targetUs = audioPositionMs * 1000L
 
         mainRenderer?.render(mainMatrix, targetUs)
         gameplayRenderer?.render(gameplayMatrix, targetUs)
