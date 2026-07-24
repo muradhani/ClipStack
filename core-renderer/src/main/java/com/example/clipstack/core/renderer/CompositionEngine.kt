@@ -77,10 +77,11 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
             val trimEndMs = (mainTrimEndFrac * dur).toLong()
             val startPos = if (pos < trimStartMs || pos >= trimEndMs - 100) trimStartMs else pos
 
-            // Always re-seek audio to ensure correct position before starting
+            // Keep lastSeekMs alive until audio actually reaches the target
+            // (MediaPlayer.seekTo is async — currentPosition lags behind)
+            lastSeekMs = startPos
             try { audioPlayer?.seekTo(startPos.toInt()) } catch (_: Exception) {}
         }
-        lastSeekMs = -1
         _isPlaying = true
         try { audioPlayer?.start() } catch (e: Exception) { Log.w(TAG, "Audio start failed", e) }
     }
@@ -104,9 +105,26 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
 
     override fun isPlaying(): Boolean = _isPlaying
 
-    override fun getCurrentPositionMs(): Long = try {
-        audioPlayer?.currentPosition?.toLong() ?: 0L
-    } catch (e: Exception) { 0L }
+    override fun getCurrentPositionMs(): Long {
+        val seekPos = lastSeekMs
+        if (seekPos >= 0) {
+            if (_isPlaying) {
+                // Once audio has caught up to the seek target, use live position
+                val audioPos = try {
+                    audioPlayer?.currentPosition?.toLong() ?: 0L
+                } catch (_: Exception) { 0L }
+                if (audioPos >= seekPos) {
+                    lastSeekMs = -1
+                    return audioPos
+                }
+            }
+            // Not playing or audio hasn't caught up — return the seek target
+            return seekPos
+        }
+        return try {
+            audioPlayer?.currentPosition?.toLong() ?: 0L
+        } catch (e: Exception) { 0L }
+    }
 
     override fun getDurationMs(): Long = try {
         val d = audioPlayer?.duration?.toLong() ?: 0L
@@ -200,7 +218,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
             gameplayRenderer?.seekTo(seekTarget)
         }
 
-        val audioPositionMs = try { audioPlayer?.currentPosition?.toLong() ?: 0L } catch (_: Exception) { 0L }
+        val audioPositionMs = getCurrentPositionMs()
 
         // Auto-stop at trim end
         if (_isPlaying) {
