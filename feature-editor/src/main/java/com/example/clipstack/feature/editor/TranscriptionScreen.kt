@@ -1,21 +1,12 @@
 package com.example.clipstack.feature.editor
 
-import android.Manifest
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
-import android.os.Bundle
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.util.Log
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,7 +35,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
@@ -52,8 +42,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -75,16 +63,22 @@ import com.example.clipstack.common.ui.theme.Cyan
 import com.example.clipstack.common.ui.theme.Green
 import com.example.clipstack.common.ui.theme.LocalClipStackColors
 import com.example.clipstack.common.ui.theme.Violet
-import com.example.clipstack.core.renderer.CompositionEngine
 import com.example.clipstack.core.renderer.VideoEngine
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.vosk.Model
+import org.vosk.Recognizer
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.zip.ZipInputStream
 
 private const val TAG = "TranscriptionScreen"
 
@@ -197,112 +191,182 @@ private suspend fun extractAudioToWav(context: Context, videoUri: Uri): File? = 
     }
 }
 
+private const val VOSK_MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
+private const val VOSK_MODEL_DIR = "vosk-model-small-en-us-0.15"
+
 /**
- * Transcribes audio from the extracted WAV file using Android's SpeechRecognizer.
- * On API 33+ uses EXTRA_AUDIO_SOURCE for file-based recognition.
- * On older APIs uses chunked microphone-free approach via audio playback.
+ * Downloads and extracts the Vosk model if not already present.
  */
-private fun transcribeWithSpeechRecognizer(
+private suspend fun ensureVoskModel(context: Context, onProgress: (Float) -> Unit): File? = withContext(Dispatchers.IO) {
+    val modelDir = File(context.filesDir, VOSK_MODEL_DIR)
+    if (modelDir.exists() && modelDir.isDirectory && modelDir.listFiles()?.isNotEmpty() == true) {
+        return@withContext modelDir
+    }
+
+    try {
+        onProgress(0.05f)
+        val url = URL(VOSK_MODEL_URL)
+        val conn = url.openConnection()
+        conn.connectTimeout = 15000
+        conn.readTimeout = 30000
+        val totalSize = conn.contentLength.toLong()
+        val input = BufferedInputStream(conn.getInputStream())
+        val zipFile = File(context.cacheDir, "vosk-model.zip")
+        
+        // Download
+        FileOutputStream(zipFile).use { fos ->
+            val buffer = ByteArray(8192)
+            var bytesRead: Long = 0
+            var len: Int
+            while (input.read(buffer).also { len = it } != -1) {
+                fos.write(buffer, 0, len)
+                bytesRead += len
+                if (totalSize > 0) {
+                    onProgress(0.05f + (bytesRead.toFloat() / totalSize) * 0.6f)
+                }
+            }
+        }
+        input.close()
+        onProgress(0.65f)
+
+        // Extract zip
+        modelDir.mkdirs()
+        ZipInputStream(FileInputStream(zipFile)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                // Strip the top-level directory from the zip
+                val name = entry.name
+                val relativePath = if (name.contains("/")) {
+                    name.substringAfter("/")
+                } else name
+                
+                if (relativePath.isNotEmpty()) {
+                    val outFile = File(modelDir, relativePath)
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos ->
+                            zis.copyTo(fos)
+                        }
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        zipFile.delete()
+        onProgress(0.7f)
+        modelDir
+    } catch (e: Exception) {
+        Log.e(TAG, "Failed to download Vosk model", e)
+        null
+    }
+}
+
+/**
+ * Transcribes audio from the WAV file using Vosk (on-device, no microphone).
+ * Reads PCM data directly from the file and feeds it to the Vosk recognizer.
+ */
+private suspend fun transcribeWithVosk(
     context: Context,
     wavFile: File,
-    videoDurationMs: Long,
+    sampleRate: Int,
     onSegment: (TranscriptSegment) -> Unit,
     onProgress: (Float) -> Unit,
-    onComplete: () -> Unit,
     onError: (String) -> Unit,
-) {
-    if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-        onError("Speech recognition not available on this device")
-        return
-    }
-
-    val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
-    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-        // On API 33+ provide the audio file directly
-        if (android.os.Build.VERSION.SDK_INT >= 33) {
-            try {
-                val pfd = android.os.ParcelFileDescriptor.open(
-                    wavFile, android.os.ParcelFileDescriptor.MODE_READ_ONLY
-                )
-                putExtra("android.speech.extra.AUDIO_SOURCE", pfd)
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to open WAV as ParcelFileDescriptor", e)
-            }
+) = withContext(Dispatchers.IO) {
+    try {
+        val modelDir = ensureVoskModel(context) { p -> onProgress(p) }
+        if (modelDir == null || !modelDir.exists()) {
+            onError("Failed to download speech model. Check internet connection.")
+            return@withContext
         }
+
+        onProgress(0.75f)
+        val model = Model(modelDir.absolutePath)
+        val recognizer = Recognizer(model, sampleRate.toFloat())
+        recognizer.setWords(true)
+
+        // Skip WAV header (44 bytes)
+        val fis = FileInputStream(wavFile)
+        fis.skip(44)
+
+        val buffer = ByteArray(4096)
+        val fileSize = wavFile.length() - 44
+        var bytesProcessed = 0L
+        var len: Int
+
+        while (fis.read(buffer).also { len = it } != -1) {
+            recognizer.acceptWaveForm(buffer, len)
+            bytesProcessed += len
+            onProgress(0.75f + (bytesProcessed.toFloat() / fileSize) * 0.2f)
+        }
+        fis.close()
+
+        // Get final result
+        val resultJson = recognizer.finalResult
+        onProgress(0.98f)
+
+        // Parse Vosk JSON result to extract words with timestamps
+        parseVoskResult(resultJson, onSegment)
+
+        recognizer.close()
+        model.close()
+        onProgress(1f)
+    } catch (e: Exception) {
+        Log.e(TAG, "Vosk transcription failed", e)
+        onError("Transcription failed: ${e.message}")
     }
+}
 
-    var segmentCount = 0
-    val maxSegments = ((videoDurationMs / 5000) + 1).toInt().coerceIn(1, 60)
+/**
+ * Parses Vosk JSON result and groups words into timed segments.
+ */
+private fun parseVoskResult(json: String, onSegment: (TranscriptSegment) -> Unit) {
+    try {
+        val obj = JSONObject(json)
+        val text = obj.optString("text", "")
+        if (text.isBlank()) return
 
-    recognizer.setRecognitionListener(object : RecognitionListener {
-        override fun onResults(results: Bundle?) {
-            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            val text = matches?.firstOrNull() ?: ""
-            if (text.isNotBlank()) {
-                // Split long results into timed segments
-                val words = text.split(" ")
-                val chunkSize = (words.size / ((videoDurationMs / 5000).toInt().coerceAtLeast(1))).coerceAtLeast(3)
-                var currentMs = 0L
-                val segDuration = if (words.size > chunkSize)
-                    videoDurationMs / (words.size / chunkSize).coerceAtLeast(1)
-                else videoDurationMs
+        // Try to parse word-level timestamps
+        val resultArray = obj.optJSONArray("result")
+        if (resultArray != null && resultArray.length() > 0) {
+            // Group words into ~5-second segments
+            var segStartMs = -1L
+            var segEndMs = 0L
+            val segWords = mutableListOf<String>()
 
-                words.chunked(chunkSize).forEach { chunk ->
-                    val segText = chunk.joinToString(" ")
-                    if (segText.isNotBlank()) {
-                        val endMs = (currentMs + segDuration).coerceAtMost(videoDurationMs)
-                        onSegment(TranscriptSegment(segText, currentMs, endMs))
-                        segmentCount++
-                        currentMs = endMs
-                    }
+            for (i in 0 until resultArray.length()) {
+                val word = resultArray.getJSONObject(i)
+                val wordText = word.getString("word")
+                val startSec = word.getDouble("start")
+                val endSec = word.getDouble("end")
+                val startMs = (startSec * 1000).toLong()
+                val endMs = (endSec * 1000).toLong()
+
+                if (segStartMs < 0) segStartMs = startMs
+                segWords.add(wordText)
+                segEndMs = endMs
+
+                // Create a segment roughly every 5 seconds or at punctuation
+                if (endMs - segStartMs >= 5000 || i == resultArray.length() - 1) {
+                    onSegment(TranscriptSegment(
+                        text = segWords.joinToString(" "),
+                        startMs = segStartMs,
+                        endMs = segEndMs
+                    ))
+                    segWords.clear()
+                    segStartMs = -1L
                 }
             }
-            onProgress(1f)
-            onComplete()
-            recognizer.destroy()
+        } else {
+            // No word timestamps - create a single segment
+            onSegment(TranscriptSegment(text = text, startMs = 0, endMs = 0))
         }
-
-        override fun onError(error: Int) {
-            val msg = when (error) {
-                SpeechRecognizer.ERROR_NO_MATCH,
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                    // On API < 33, file-based recognition may not work - try mic fallback
-                    if (android.os.Build.VERSION.SDK_INT < 33) {
-                        "File-based transcription requires Android 13+. " +
-                            "Try recording in a quiet environment with clear speech."
-                    } else {
-                        "No speech detected in audio. Ensure the video has clear spoken audio."
-                    }
-                }
-                SpeechRecognizer.ERROR_NETWORK -> "Network error (offline model may not be installed)"
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission required"
-                SpeechRecognizer.ERROR_CLIENT -> "Recognition client error"
-                else -> "Recognition error (code: $error)"
-            }
-            onError(msg)
-            recognizer.destroy()
-        }
-
-        override fun onReadyForSpeech(params: Bundle?) {}
-        override fun onBeginningOfSpeech() {}
-        override fun onRmsChanged(rmsdB: Float) {}
-        override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() {}
-        override fun onPartialResults(partialResults: Bundle?) {
-            val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            val partial = matches?.firstOrNull() ?: ""
-            if (partial.isNotBlank()) {
-                onProgress(0.5f)
-            }
-        }
-        override fun onEvent(eventType: Int, params: Bundle?) {}
-    })
-
-    recognizer.startListening(intent)
+    } catch (e: Exception) {
+        Log.w(TAG, "Failed to parse Vosk result", e)
+    }
 }
 
 @Composable
@@ -322,20 +386,6 @@ fun TranscriptionScreen(
     val segments = remember { mutableStateListOf<TranscriptSegment>() }
     var editingIndex by remember { mutableStateOf(-1) }
     var editText by remember { mutableStateOf("") }
-    var hasAudioPermission by remember {
-        mutableStateOf(
-            context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        )
-    }
-
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasAudioPermission = granted
-        if (!granted) {
-            statusText = "Audio permission required for speech recognition"
-        }
-    }
 
     Column(
         modifier = Modifier
@@ -442,16 +492,11 @@ fun TranscriptionScreen(
                                 statusText = "No video loaded"
                                 return@Button
                             }
-                            // Request audio permission if not granted
-                            if (!hasAudioPermission) {
-                                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                return@Button
-                            }
                             isProcessing = true
-                            statusText = "Extracting audio..."
+                            statusText = "Extracting audio from video..."
                             progress = 0f
                             scope.launch {
-                                // Extract audio
+                                // Extract audio to WAV
                                 val wavFile = extractAudioToWav(context, videoUri)
                                 if (wavFile == null) {
                                     statusText = "Failed to extract audio"
@@ -459,48 +504,40 @@ fun TranscriptionScreen(
                                     return@launch
                                 }
 
-                                // Get video duration for segment timing
-                                val videoDurationMs = try {
-                                    val retriever = android.media.MediaMetadataRetriever()
-                                    retriever.setDataSource(context, videoUri)
-                                    val dur = retriever.extractMetadata(
-                                        android.media.MediaMetadataRetriever.METADATA_KEY_DURATION
-                                    )?.toLongOrNull() ?: 30000L
-                                    retriever.release()
-                                    dur
-                                } catch (_: Exception) { 30000L }
+                                // Read sample rate from WAV header
+                                val sampleRate = readWavSampleRate(wavFile)
 
-                                statusText = "Transcribing with on-device recognition..."
-                                progress = 0.3f
+                                statusText = "Downloading speech model (first time only)..."
+                                
+                                // Transcribe using Vosk (file-based, no microphone)
+                                transcribeWithVosk(
+                                    context = context,
+                                    wavFile = wavFile,
+                                    sampleRate = sampleRate,
+                                    onSegment = { seg ->
+                                        segments.add(seg)
+                                    },
+                                    onProgress = { p ->
+                                        progress = p
+                                        if (p > 0.7f) {
+                                            statusText = "Recognizing speech..."
+                                        }
+                                    },
+                                    onError = { err ->
+                                        statusText = err
+                                        isProcessing = false
+                                        wavFile.delete()
+                                    },
+                                )
 
-                                // Use SpeechRecognizer on main thread
-                                withContext(Dispatchers.Main) {
-                                    transcribeWithSpeechRecognizer(
-                                        context = context,
-                                        wavFile = wavFile,
-                                        videoDurationMs = videoDurationMs,
-                                        onSegment = { seg ->
-                                            segments.add(seg)
-                                        },
-                                        onProgress = { p ->
-                                            progress = 0.3f + p * 0.7f
-                                        },
-                                        onComplete = {
-                                            isProcessing = false
-                                            statusText = if (segments.isEmpty()) {
-                                                "No speech detected. Try a video with spoken audio."
-                                            } else {
-                                                "${segments.size} subtitle segments generated"
-                                            }
-                                            wavFile.delete()
-                                        },
-                                        onError = { err ->
-                                            statusText = err
-                                            isProcessing = false
-                                            wavFile.delete()
-                                        },
-                                    )
+                                // Done
+                                isProcessing = false
+                                statusText = if (segments.isEmpty()) {
+                                    "No speech detected. Try a video with clear spoken audio."
+                                } else {
+                                    "${segments.size} subtitle segments generated"
                                 }
+                                wavFile.delete()
                             }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = Violet),
@@ -624,4 +661,17 @@ private fun formatTime(ms: Long): String {
     val minutes = totalSeconds / 60
     val seconds = totalSeconds % 60
     return "$minutes:${seconds.toString().padStart(2, '0')}"
+}
+
+/** Reads sample rate from WAV file header (bytes 24-27). */
+private fun readWavSampleRate(wavFile: File): Int {
+    return try {
+        val fis = FileInputStream(wavFile)
+        val header = ByteArray(44)
+        fis.read(header)
+        fis.close()
+        ByteBuffer.wrap(header, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int
+    } catch (_: Exception) {
+        16000 // Default fallback
+    }
 }
