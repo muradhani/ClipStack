@@ -23,6 +23,7 @@ dependencies {
     implementation(libs.compose.icons.extended)
     implementation(libs.coil.compose)
     implementation(libs.coil.video)
+    implementation(libs.androidx.activity.compose)
     
     implementation(project(":common-ui"))
     implementation(project(":core-media"))
