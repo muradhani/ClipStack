@@ -1,9 +1,13 @@
 package com.example.clipstack.core.renderer
 
 import android.content.Context
+import android.media.MediaPlayer
 import android.net.Uri
 import android.opengl.GLES30
 import android.opengl.Matrix
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import com.example.clipstack.domain.LayoutType
 import com.example.clipstack.domain.Subtitle
 import com.example.clipstack.domain.Timeline
@@ -19,6 +23,16 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     private var mainRenderer: ClipRenderer? = null
     private var gameplayRenderer: ClipRenderer? = null
     private val subtitleRenderer = SubtitleRenderer()
+
+    @Volatile
+    private var glReady = false
+
+    @Volatile
+    private var _isPlaying = false
+
+    private var audioPlayer: MediaPlayer? = null
+    private var mainVideoUri: Uri? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val identityMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
     private val mainMatrix = FloatArray(16)
@@ -36,8 +50,9 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     }
 
     override fun loadVideo(uri: Uri) {
-        // Default behavior for simplicity: load as main video
+        mainVideoUri = uri
         updateTimeline(timeline.copy(mainVideo = VideoClip(UUID.randomUUID().toString(), uri, 0, 0, 0)))
+        initAudioPlayer(uri)
     }
 
     fun addGameplayVideo(uri: Uri) {
@@ -48,36 +63,92 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         updateTimeline(timeline.copy(layout = layout))
     }
 
-    private fun updateTimeline(newTimeline: Timeline) {
-        this.timeline = newTimeline
-        
-        runOnGLThread {
-            // Setup Main Renderer if needed
-            timeline.mainVideo?.let { clip ->
-                if (mainRenderer == null) {
-                    mainRenderer = ClipRenderer(context, clip)
-                    mainRenderer?.prepare()
-                }
-            } ?: run {
-                mainRenderer?.release()
-                mainRenderer = null
-            }
+    // ─── Playback Control ─────────────────────────────────────────
 
-            // Setup Gameplay Renderer if needed
-            timeline.gameplayVideo?.let { clip ->
-                if (gameplayRenderer == null) {
-                    gameplayRenderer = ClipRenderer(context, clip)
-                    gameplayRenderer?.prepare()
+    override fun play() {
+        _isPlaying = true
+        try { audioPlayer?.start() } catch (e: Exception) { Log.w(TAG, "Audio start failed", e) }
+    }
+
+    override fun pause() {
+        _isPlaying = false
+        try { audioPlayer?.pause() } catch (e: Exception) { Log.w(TAG, "Audio pause failed", e) }
+    }
+
+    override fun seekTo(positionMs: Long) {
+        try { audioPlayer?.seekTo(positionMs.toInt()) } catch (e: Exception) { Log.w(TAG, "Audio seek failed", e) }
+        runOnGLThread {
+            val posUs = positionMs * 1000
+            mainRenderer?.seekTo(posUs)
+            gameplayRenderer?.seekTo(posUs)
+        }
+    }
+
+    override fun isPlaying(): Boolean = _isPlaying
+
+    override fun getCurrentPositionMs(): Long = try {
+        audioPlayer?.currentPosition?.toLong() ?: 0L
+    } catch (e: Exception) { 0L }
+
+    override fun getDurationMs(): Long = try {
+        val d = audioPlayer?.duration?.toLong() ?: 0L
+        if (d < 0) 0L else d
+    } catch (e: Exception) { 0L }
+
+    // ─── Audio ───────────────────────────────────────────────────
+
+    private fun initAudioPlayer(uri: Uri) {
+        mainHandler.post {
+            try {
+                audioPlayer?.release()
+                audioPlayer = MediaPlayer().apply {
+                    setDataSource(context, uri)
+                    prepare()
+                    setOnCompletionListener {
+                        _isPlaying = false
+                    }
                 }
-            } ?: run {
-                gameplayRenderer?.release()
-                gameplayRenderer = null
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to init audio player", e)
             }
         }
     }
 
+    // ─── Timeline & Rendering ────────────────────────────────────
+
+    private fun updateTimeline(newTimeline: Timeline) {
+        this.timeline = newTimeline
+        if (glReady) {
+            runOnGLThread { prepareRenderers() }
+        }
+    }
+
+    private fun prepareRenderers() {
+        timeline.mainVideo?.let { clip ->
+            if (mainRenderer == null) {
+                mainRenderer = ClipRenderer(context, clip)
+                mainRenderer?.prepare()
+            }
+        } ?: run {
+            mainRenderer?.release()
+            mainRenderer = null
+        }
+
+        timeline.gameplayVideo?.let { clip ->
+            if (gameplayRenderer == null) {
+                gameplayRenderer = ClipRenderer(context, clip)
+                gameplayRenderer?.prepare()
+            }
+        } ?: run {
+            gameplayRenderer?.release()
+            gameplayRenderer = null
+        }
+    }
+
     override fun onSurfaceCreated() {
+        glReady = true
         subtitleRenderer.setup()
+        prepareRenderers()
     }
 
     override fun onSurfaceChanged(width: Int, height: Int) {
@@ -90,15 +161,12 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
 
         calculateMatrices()
 
-        mainRenderer?.render(mainMatrix)
-        gameplayRenderer?.render(gameplayMatrix)
+        mainRenderer?.render(mainMatrix, _isPlaying)
+        gameplayRenderer?.render(gameplayMatrix, _isPlaying)
 
-        // Render subtitles with Alpha Blending
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
-        
         subtitleRenderer.render(timeline.subtitles, width, height)
-        
         GLES30.glDisable(GLES30.GL_BLEND)
     }
 
@@ -107,31 +175,20 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         Matrix.setIdentityM(gameplayMatrix, 0)
 
         when (timeline.layout) {
-            LayoutType.FULL_SCREEN -> {
-                // Main video takes full screen, gameplay hidden or small?
-                // For now, main full.
-            }
+            LayoutType.FULL_SCREEN -> { /* main full */ }
             LayoutType.TOP_BOTTOM -> {
-                // Main top half, Gameplay bottom half
-                // OpenGL coords are -1 to 1.
-                // Scale Y by 0.5, Translate Y by 0.5 for top, -0.5 for bottom.
-                
                 Matrix.translateM(mainMatrix, 0, 0f, 0.5f, 0f)
                 Matrix.scaleM(mainMatrix, 0, 1f, 0.5f, 1f)
-
                 Matrix.translateM(gameplayMatrix, 0, 0f, -0.5f, 0f)
                 Matrix.scaleM(gameplayMatrix, 0, 1f, 0.5f, 1f)
             }
             LayoutType.LEFT_RIGHT -> {
                 Matrix.translateM(mainMatrix, 0, -0.5f, 0f, 0f)
                 Matrix.scaleM(mainMatrix, 0, 0.5f, 1f, 1f)
-
                 Matrix.translateM(gameplayMatrix, 0, 0.5f, 0f, 0f)
                 Matrix.scaleM(gameplayMatrix, 0, 0.5f, 1f, 1f)
             }
             LayoutType.PICTURE_IN_PICTURE -> {
-                // Main full background
-                // Gameplay small in corner
                 Matrix.translateM(gameplayMatrix, 0, 0.6f, -0.6f, 0f)
                 Matrix.scaleM(gameplayMatrix, 0, 0.3f, 0.3f, 1f)
             }
@@ -139,6 +196,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     }
 
     override fun onSurfaceDestroyed() {
+        glReady = false
         mainRenderer?.release()
         gameplayRenderer?.release()
         subtitleRenderer.release()
@@ -147,6 +205,14 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     }
 
     override fun release() {
+        mainHandler.post {
+            audioPlayer?.release()
+            audioPlayer = null
+        }
         super.release()
+    }
+
+    companion object {
+        private const val TAG = "CompositionEngine"
     }
 }

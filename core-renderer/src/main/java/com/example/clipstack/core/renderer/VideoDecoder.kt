@@ -78,6 +78,12 @@ class VideoDecoder(
         return -1L
     }
 
+    fun seekTo(positionUs: Long) {
+        isEos = false
+        extractor.seekTo(positionUs, android.media.MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+        decoder?.flush()
+    }
+
     fun release() {
         decoder?.stop()
         decoder?.release()

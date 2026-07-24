@@ -42,23 +42,26 @@ class ClipRenderer(
     }
 
     /**
-     * Renders a frame. Returns the timestamp of the rendered frame in microseconds, or -1 if none.
+     * Renders a frame.
+     * @param advanceFrame if true, decodes the next frame; if false, redraws the last frame.
      */
-    fun render(modelMatrix: FloatArray): Long {
-        // Step 1: Decode a frame if needed
-        val timestamp = decoder?.decodeFrame() ?: -1L
+    fun render(modelMatrix: FloatArray, advanceFrame: Boolean = true): Long {
+        val timestamp = if (advanceFrame) {
+            decoder?.decodeFrame() ?: -1L
+        } else -1L
 
-        // Step 2: Update texture if frame available
         if (frameAvailable) {
             surfaceTexture?.updateTexImage()
             surfaceTexture?.getTransformMatrix(stMatrix)
             frameAvailable = false
         }
 
-        // Step 3: Draw
         oesRenderer.draw(textureId, stMatrix, modelMatrix)
-        
         return timestamp
+    }
+
+    fun seekTo(positionUs: Long) {
+        decoder?.seekTo(positionUs)
     }
 
     fun release() {
