@@ -1,0 +1,16 @@
+plugins {
+    alias(libs.plugins.androidLib)
+}
+
+android {
+    namespace = "com.example.clipstack.core.export"
+    compileSdk = 37
+    defaultConfig { minSdk = 24 }
+}
+
+dependencies {
+    implementation(project(":core-renderer"))
+    implementation(project(":domain"))
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.kotlinx.coroutines.core)
+}

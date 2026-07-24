@@ -1,0 +1,103 @@
+package com.example.clipstack.core.renderer
+
+import android.opengl.EGL14
+import android.opengl.EGLSurface
+import android.os.Handler
+import android.os.HandlerThread
+import android.view.Surface
+import com.example.clipstack.core.opengl.EglCore
+import java.util.concurrent.CountDownLatch
+
+/**
+ * Base implementation of a renderer that handles the EGL lifecycle on a background thread.
+ */
+abstract class BaseRenderer : VideoEngine {
+
+    private var handlerThread: HandlerThread = HandlerThread("GLRendererThread").apply { start() }
+    protected var handler: Handler = Handler(handlerThread.looper)
+
+    protected var eglCore: EglCore? = null
+    private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+
+    protected var width: Int = 0
+    protected var height: Int = 0
+
+    override fun attachSurface(surface: Surface, width: Int, height: Int) {
+        this.width = width
+        this.height = height
+        runOnGLThread {
+            if (eglCore == null) {
+                eglCore = EglCore()
+            }
+            eglSurface = eglCore!!.createWindowSurface(surface)
+            eglCore!!.makeCurrent(eglSurface)
+            onSurfaceCreated()
+            onSurfaceChanged(width, height)
+        }
+    }
+
+    override fun detachSurface() {
+        runOnGLThread {
+            onSurfaceDestroyed()
+            eglCore?.let {
+                if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                    it.releaseSurface(eglSurface)
+                    eglSurface = EGL14.EGL_NO_SURFACE
+                }
+            }
+        }
+    }
+
+    override fun renderFrame() {
+        renderFrame(-1L)
+    }
+
+    override fun renderFrame(timestampNs: Long) {
+        runOnGLThread {
+            if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                onDrawFrame()
+                if (timestampNs != -1L) {
+                    eglCore?.setPresentationTime(eglSurface, timestampNs)
+                }
+                eglCore?.swapBuffers(eglSurface)
+            }
+        }
+    }
+
+    override fun release() {
+        val latch = CountDownLatch(1)
+        handler.post {
+            detachSurface()
+            eglCore?.release()
+            eglCore = null
+            latch.countDown()
+        }
+        latch.await()
+        handlerThread.quitSafely()
+    }
+
+    protected fun runOnGLThread(action: () -> Unit) {
+        handler.post(action)
+    }
+
+    /**
+     * Called when the EGL surface is created.
+     * GL context is current.
+     */
+    abstract fun onSurfaceCreated()
+
+    /**
+     * Called when the surface dimensions change.
+     */
+    abstract fun onSurfaceChanged(width: Int, height: Int)
+
+    /**
+     * Called to draw a frame.
+     */
+    abstract fun onDrawFrame()
+
+    /**
+     * Called when the surface is being destroyed.
+     */
+    abstract fun onSurfaceDestroyed()
+}

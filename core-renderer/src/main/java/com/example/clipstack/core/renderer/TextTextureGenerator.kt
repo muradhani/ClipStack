@@ -1,0 +1,73 @@
+package com.example.clipstack.core.renderer
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.opengl.GLES30
+import android.opengl.GLUtils
+import com.example.clipstack.domain.Subtitle
+
+/**
+ * Generates OpenGL textures from text using Android Canvas.
+ */
+class TextTextureGenerator {
+
+    /**
+     * Generates a Bitmap containing the rendered subtitle.
+     */
+    fun generateBitmap(subtitle: Subtitle): Bitmap {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = subtitle.fontSize
+            color = subtitle.color
+            typeface = Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = subtitle.fontSize
+            color = subtitle.strokeColor
+            style = Paint.Style.STROKE
+            strokeWidth = subtitle.fontSize * 0.1f
+            typeface = Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+
+        // Measure text
+        val bounds = android.graphics.Rect()
+        paint.getTextBounds(subtitle.text, 0, subtitle.text.length, bounds)
+
+        val padding = 20
+        val width = bounds.width() + padding * 2
+        val height = bounds.height() + padding * 2
+
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        // Draw stroke first
+        canvas.drawText(subtitle.text, width / 2f, height / 2f - bounds.exactCenterY(), strokePaint)
+        // Draw text fill
+        canvas.drawText(subtitle.text, width / 2f, height / 2f - bounds.exactCenterY(), paint)
+
+        return bitmap
+    }
+
+    /**
+     * Uploads a bitmap to a standard GL_TEXTURE_2D.
+     */
+    fun uploadToTexture(bitmap: Bitmap): Int {
+        val textures = IntArray(1)
+        GLES30.glGenTextures(1, textures, 0)
+        val textureId = textures[0]
+
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, textureId)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+
+        GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bitmap, 0)
+
+        return textureId
+    }
+}
