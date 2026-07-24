@@ -30,8 +30,17 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     @Volatile
     private var _isPlaying = false
 
+    // Output aspect ratio as width/height fraction (e.g. 9f/16f for portrait)
+    @Volatile
+    private var outputAspectW = 9f
+    @Volatile
+    private var outputAspectH = 16f
+
     private var audioPlayer: MediaPlayer? = null
+    private var bgMusicPlayer: MediaPlayer? = null
     private var mainVideoUri: Uri? = null
+    private var bgMusicUri: Uri? = null
+    @Volatile private var bgMusicVolume = 0.5f
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val identityMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
@@ -80,31 +89,32 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
             lastSeekMs = startPos
             _isPlaying = true
             try {
-                // Wait for async seek to complete before starting audio so
-                // playback begins from the correct position, not from 0.
                 audioPlayer?.setOnSeekCompleteListener { mp ->
                     mp.setOnSeekCompleteListener(null)
-                    // NOW audio is at the correct position — switch to live
                     lastSeekMs = -1
                     if (_isPlaying) {
                         try { mp.start() } catch (_: Exception) {}
+                        try { bgMusicPlayer?.seekTo(startPos.toInt()); bgMusicPlayer?.start() } catch (_: Exception) {}
                     }
                 }
                 audioPlayer?.seekTo(startPos.toInt())
             } catch (_: Exception) {
                 lastSeekMs = -1
                 try { audioPlayer?.start() } catch (_: Exception) {}
+                try { bgMusicPlayer?.seekTo(startPos.toInt()); bgMusicPlayer?.start() } catch (_: Exception) {}
             }
         } else {
             lastSeekMs = -1
             _isPlaying = true
             try { audioPlayer?.start() } catch (e: Exception) { Log.w(TAG, "Audio start failed", e) }
+            try { bgMusicPlayer?.start() } catch (_: Exception) {}
         }
     }
 
     override fun pause() {
         _isPlaying = false
         try { audioPlayer?.pause() } catch (e: Exception) { Log.w(TAG, "Audio pause failed", e) }
+        try { bgMusicPlayer?.pause() } catch (_: Exception) {}
     }
 
     // Tracks the last seek position so play() can use it before audio catches up
@@ -328,6 +338,8 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         mainHandler.post {
             audioPlayer?.release()
             audioPlayer = null
+            bgMusicPlayer?.release()
+            bgMusicPlayer = null
         }
         super.release()
     }
@@ -343,4 +355,53 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     fun getMainVideoUri(): Uri? = mainVideoUri
 
     fun getTrimRange(): Pair<Float, Float> = mainTrimStartFrac to mainTrimEndFrac
+
+    // ─── Aspect Ratio ────────────────────────────────────────────
+
+    fun setOutputAspectRatio(widthRatio: Float, heightRatio: Float) {
+        outputAspectW = widthRatio
+        outputAspectH = heightRatio
+    }
+
+    fun getOutputAspectRatio(): Pair<Float, Float> = outputAspectW to outputAspectH
+
+    // ─── Background Music ────────────────────────────────────────
+
+    fun setBackgroundMusic(uri: Uri) {
+        bgMusicUri = uri
+        mainHandler.post {
+            try {
+                bgMusicPlayer?.release()
+                bgMusicPlayer = MediaPlayer().apply {
+                    setDataSource(context, uri)
+                    prepare()
+                    isLooping = true
+                    setVolume(bgMusicVolume, bgMusicVolume)
+                    // Sync with main playback state
+                    if (_isPlaying) start()
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to init background music", e)
+            }
+        }
+    }
+
+    fun removeBackgroundMusic() {
+        bgMusicUri = null
+        mainHandler.post {
+            bgMusicPlayer?.release()
+            bgMusicPlayer = null
+        }
+    }
+
+    fun setBackgroundMusicVolume(volume: Float) {
+        bgMusicVolume = volume.coerceIn(0f, 1f)
+        try { bgMusicPlayer?.setVolume(bgMusicVolume, bgMusicVolume) } catch (_: Exception) {}
+    }
+
+    fun getBackgroundMusicVolume(): Float = bgMusicVolume
+
+    fun getBackgroundMusicUri(): Uri? = bgMusicUri
+
+    fun hasBackgroundMusic(): Boolean = bgMusicUri != null
 }

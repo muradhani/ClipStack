@@ -46,6 +46,7 @@ dependencies {
     implementation(project(":core-export"))
     implementation(project(":common-ui"))
     implementation(project(":domain"))
+    implementation(project(":data"))
 
     implementation(libs.koin.android)
     implementation(libs.koin.compose)

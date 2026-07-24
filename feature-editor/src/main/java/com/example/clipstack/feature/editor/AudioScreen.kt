@@ -50,10 +50,14 @@ import com.example.clipstack.core.renderer.VideoEngine
 fun AudioScreen(
     videoEngine: VideoEngine,
     onBack: () -> Unit,
+    onPickBackgroundMusic: () -> Unit = {},
 ) {
     val colors = LocalClipStackColors.current
     var volume by remember { mutableFloatStateOf(1f) }
     var isMuted by remember { mutableStateOf(false) }
+    val engine = videoEngine as? com.example.clipstack.core.renderer.CompositionEngine
+    var hasBgMusic by remember { mutableStateOf(engine?.hasBackgroundMusic() ?: false) }
+    var bgVolume by remember { mutableFloatStateOf(engine?.getBackgroundMusicVolume() ?: 0.5f) }
 
     Column(
         modifier = Modifier
@@ -157,42 +161,98 @@ fun AudioScreen(
 
         Spacer(Modifier.height(20.dp))
 
-        // Background Music section (placeholder)
+        // Background Music section
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = colors.s1,
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.s2),
-                    contentAlignment = Alignment.Center,
+            Column(modifier = Modifier.padding(20.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(Icons.Default.MusicNote, "Music", tint = colors.mu, modifier = Modifier.size(20.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (hasBgMusic) Violet.copy(alpha = 0.15f) else colors.s2),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Default.MusicNote, "Music",
+                            tint = if (hasBgMusic) Violet else colors.mu,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Background Music",
+                            color = colors.tx,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        )
+                        Text(
+                            if (hasBgMusic) "Track loaded" else "Add background audio track",
+                            color = colors.mu,
+                            fontSize = 12.sp
+                        )
+                    }
+                    if (hasBgMusic) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFFFF5252).copy(alpha = 0.15f),
+                            modifier = Modifier.clickable {
+                                engine?.removeBackgroundMusic()
+                                hasBgMusic = false
+                            },
+                        ) {
+                            Text(
+                                "Remove",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                color = Color(0xFFFF5252),
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Violet.copy(alpha = 0.15f),
+                            modifier = Modifier.clickable { onPickBackgroundMusic() },
+                        ) {
+                            Text(
+                                "Add",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                color = Violet,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Background Music", color = colors.tx, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Text("Add background audio track", color = colors.mu, fontSize = 12.sp)
-                }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Violet.copy(alpha = 0.15f),
-                    modifier = Modifier.clickable { },
-                ) {
+
+                // Volume slider for bg music (shown when a track is loaded)
+                if (hasBgMusic) {
+                    Spacer(Modifier.height(16.dp))
                     Text(
-                        "Add",
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        color = Violet,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.sp,
+                        "Music Volume · ${(bgVolume * 100).toInt()}%",
+                        color = colors.mu,
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Slider(
+                        value = bgVolume,
+                        onValueChange = {
+                            bgVolume = it
+                            engine?.setBackgroundMusicVolume(it)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = SliderDefaults.colors(
+                            thumbColor = Violet,
+                            activeTrackColor = Violet,
+                            inactiveTrackColor = colors.s3,
+                        ),
                     )
                 }
             }

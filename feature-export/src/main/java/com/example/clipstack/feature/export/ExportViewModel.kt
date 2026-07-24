@@ -53,9 +53,21 @@ class ExportViewModel(
             return
         }
 
-        val (width, height) = when (resolution) {
-            "720p" -> 720 to 1280
-            else -> 1080 to 1920
+        val (width, height) = run {
+            val (aw, ah) = engine.getOutputAspectRatio()
+            val ratio = aw / ah
+            val longestEdge = if (resolution == "720p") 1280 else 1920
+            if (ratio <= 1f) {
+                // Portrait or square: height is longest
+                val h = longestEdge
+                val w = (h * ratio).toInt().let { it - it % 2 } // ensure even
+                w to h
+            } else {
+                // Landscape: width is longest
+                val w = longestEdge
+                val h = (w / ratio).toInt().let { it - it % 2 }
+                w to h
+            }
         }
 
         val bitRate = when (quality) {
