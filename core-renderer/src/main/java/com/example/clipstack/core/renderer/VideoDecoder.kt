@@ -65,17 +65,16 @@ class VideoDecoder(
             while (running) {
                 val target = targetTimeUs
                 if (target >= 0 && lastPtsUs < target) {
-                    // Playing - decode frames to catch up
                     val pts = decodeOneFrame()
                     if (pts == -2L) {
-                        // EOS - wait a bit
                         Thread.sleep(16)
-                    } else if (pts < 0) {
-                        // No frame ready yet - brief yield
-                        Thread.sleep(1)
                     }
+                    // No sleep on pts < 0 — try again immediately for fast scrub
+                } else if (target >= 0 && lastPtsUs >= target) {
+                    // Caught up — brief yield
+                    Thread.sleep(2)
                 } else {
-                    // Paused or caught up - sleep to save CPU
+                    // No target — idle
                     Thread.sleep(5)
                 }
             }
@@ -148,6 +147,8 @@ class VideoDecoder(
             lastPtsUs = -1L
             extractor.seekTo(positionUs, android.media.MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             decoder?.flush()
+            // Set target so decode thread immediately starts decoding after flush
+            targetTimeUs = positionUs
         }
     }
 

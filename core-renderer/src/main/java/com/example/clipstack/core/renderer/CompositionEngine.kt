@@ -93,14 +93,13 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     // Tracks the last seek position so play() can use it before audio catches up
     @Volatile private var lastSeekMs = -1L
 
+    // Pending seek — coalesced in onDrawFrame so rapid scrubs don't flood the codec
+    @Volatile private var pendingSeekUs = Long.MIN_VALUE
+
     override fun seekTo(positionMs: Long) {
         lastSeekMs = positionMs
+        pendingSeekUs = positionMs * 1000L
         try { audioPlayer?.seekTo(positionMs.toInt()) } catch (e: Exception) { Log.w(TAG, "Audio seek failed", e) }
-        runOnGLThread {
-            val posUs = positionMs * 1000
-            mainRenderer?.seekTo(posUs)
-            gameplayRenderer?.seekTo(posUs)
-        }
     }
 
     override fun isPlaying(): Boolean = _isPlaying
@@ -193,6 +192,14 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
 
         calculateMatrices()
 
+        // Process pending seek (coalesces multiple scrub events into one per frame)
+        val seekTarget = pendingSeekUs
+        if (seekTarget != Long.MIN_VALUE) {
+            pendingSeekUs = Long.MIN_VALUE
+            mainRenderer?.seekTo(seekTarget)
+            gameplayRenderer?.seekTo(seekTarget)
+        }
+
         val audioPositionMs = try { audioPlayer?.currentPosition?.toLong() ?: 0L } catch (_: Exception) { 0L }
 
         // Auto-stop at trim end
@@ -207,8 +214,9 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
             }
         }
 
-        // Use audio position as the master clock for video sync
-        val targetUs = audioPositionMs * 1000L
+        // Use audio position or pending seek as the target time for decoding
+        val targetUs = if (seekTarget != Long.MIN_VALUE) seekTarget
+            else audioPositionMs * 1000L
 
         mainRenderer?.render(mainMatrix, targetUs)
         gameplayRenderer?.render(gameplayMatrix, targetUs)
