@@ -72,18 +72,13 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     override fun play() {
         val dur = getDurationMs()
         if (dur > 0) {
-            // Use lastSeekMs if audio hasn't caught up yet
             val pos = if (lastSeekMs >= 0) lastSeekMs else getCurrentPositionMs()
             val trimStartMs = (mainTrimStartFrac * dur).toLong()
             val trimEndMs = (mainTrimEndFrac * dur).toLong()
-            if (pos < trimStartMs || pos >= trimEndMs - 100) {
-                try { audioPlayer?.seekTo(trimStartMs.toInt()) } catch (_: Exception) {}
-                runOnGLThread {
-                    val posUs = trimStartMs * 1000
-                    mainRenderer?.seekTo(posUs)
-                    gameplayRenderer?.seekTo(posUs)
-                }
-            }
+            val startPos = if (pos < trimStartMs || pos >= trimEndMs - 100) trimStartMs else pos
+
+            // Always re-seek audio to ensure correct position before starting
+            try { audioPlayer?.seekTo(startPos.toInt()) } catch (_: Exception) {}
         }
         lastSeekMs = -1
         _isPlaying = true
