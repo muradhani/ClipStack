@@ -78,79 +78,95 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     }
 
     // ─── Playback Control ─────────────────────────────────────────
+    //
+    // State model:
+    //   _positionMs   – authoritative "where we are" (updated by seek, pause, play)
+    //   _isPlaying    – whether audio/video should be advancing
+    //   pendingVideoSeekUs – pending seek for the video decoder (consumed by onDrawFrame)
+    //   _audioStarted – whether audio MediaPlayer.start() has been called after last seek
+    //
+    // Position source of truth:
+    //   Paused / seeking: _positionMs (set by seekTo or pause)
+    //   Playing:          audioPlayer.currentPosition once audio has started,
+    //                     _positionMs while audio is still seeking
+
+    @Volatile private var _positionMs = 0L
+    @Volatile private var _audioStarted = false
+    @Volatile private var pendingVideoSeekUs = Long.MIN_VALUE
 
     override fun play() {
         val dur = getDurationMs()
-        if (dur > 0) {
-            val pos = if (lastSeekMs >= 0) lastSeekMs else getCurrentPositionMs()
-            val trimStartMs = (mainTrimStartFrac * dur).toLong()
-            val trimEndMs = (mainTrimEndFrac * dur).toLong()
-            val startPos = if (pos < trimStartMs || pos >= trimEndMs - 100) trimStartMs else pos
+        val trimStartMs = if (dur > 0) (mainTrimStartFrac * dur).toLong() else 0L
+        val trimEndMs = if (dur > 0) (mainTrimEndFrac * dur).toLong() else dur
 
-            lastSeekMs = startPos
-            _isPlaying = true
+        // Decide where to start: use current position unless it's outside the trim range
+        var startPos = _positionMs
+        if (dur > 0 && (startPos < trimStartMs || startPos >= trimEndMs - 100)) {
+            startPos = trimStartMs
+        }
 
-            // Seek video decoder so it flushes EOS state and can produce frames
-            pendingSeekUs = startPos * 1000L
+        _positionMs = startPos
+        _audioStarted = false
+        _isPlaying = true
 
-            try {
-                audioPlayer?.setOnSeekCompleteListener { mp ->
-                    mp.setOnSeekCompleteListener(null)
-                    lastSeekMs = -1
-                    if (_isPlaying) {
-                        try { mp.start() } catch (_: Exception) {}
-                        try { bgMusicPlayer?.seekTo(startPos.toInt()); bgMusicPlayer?.start() } catch (_: Exception) {}
-                    }
+        // Tell the video decoder to seek (flushes EOS if needed)
+        pendingVideoSeekUs = startPos * 1000L
+
+        // Seek and start audio
+        try {
+            audioPlayer?.setOnSeekCompleteListener { mp ->
+                mp.setOnSeekCompleteListener(null)
+                if (_isPlaying) {
+                    try { mp.start() } catch (_: Exception) {}
+                    try {
+                        bgMusicPlayer?.seekTo(startPos.toInt())
+                        bgMusicPlayer?.start()
+                    } catch (_: Exception) {}
+                    _audioStarted = true
                 }
-                audioPlayer?.seekTo(startPos.toInt())
-            } catch (_: Exception) {
-                lastSeekMs = -1
-                try { audioPlayer?.start() } catch (_: Exception) {}
-                try { bgMusicPlayer?.seekTo(startPos.toInt()); bgMusicPlayer?.start() } catch (_: Exception) {}
             }
-        } else {
-            lastSeekMs = -1
-            _isPlaying = true
-            pendingSeekUs = 0L
-            try { audioPlayer?.start() } catch (e: Exception) { Log.w(TAG, "Audio start failed", e) }
-            try { bgMusicPlayer?.start() } catch (_: Exception) {}
+            audioPlayer?.seekTo(startPos.toInt())
+        } catch (_: Exception) {
+            // Fallback: start directly
+            try { audioPlayer?.start() } catch (_: Exception) {}
+            try { bgMusicPlayer?.seekTo(startPos.toInt()); bgMusicPlayer?.start() } catch (_: Exception) {}
+            _audioStarted = true
         }
     }
 
     override fun pause() {
         _isPlaying = false
-        try { audioPlayer?.pause() } catch (e: Exception) { Log.w(TAG, "Audio pause failed", e) }
+        // Capture position BEFORE pausing audio, while currentPosition is still valid
+        if (_audioStarted) {
+            val audioPos = try { audioPlayer?.currentPosition?.toLong() } catch (_: Exception) { null }
+            if (audioPos != null && audioPos > 0) {
+                _positionMs = audioPos
+            }
+        }
+        _audioStarted = false
+        try { audioPlayer?.pause() } catch (_: Exception) {}
         try { bgMusicPlayer?.pause() } catch (_: Exception) {}
     }
 
-    // Tracks the last seek position so play() can use it before audio catches up
-    @Volatile private var lastSeekMs = -1L
-
-    // Pending seek — coalesced in onDrawFrame so rapid scrubs don't flood the codec
-    @Volatile private var pendingSeekUs = Long.MIN_VALUE
-
     override fun seekTo(positionMs: Long) {
-        lastSeekMs = positionMs
-        pendingSeekUs = positionMs * 1000L
-        // Audio player is NOT seeked here — only the video decoder (via
-        // pendingSeekUs consumed in onDrawFrame).  Seeking the audio player
-        // during every rapid drag event puts it in an unreliable state where
-        // currentPosition returns 0.  Audio is seeked lazily in play().
+        _positionMs = positionMs
+        pendingVideoSeekUs = positionMs * 1000L
+        // Audio player is NOT seeked during scrubbing — rapid seeks put
+        // MediaPlayer in an unreliable state. Audio is seeked in play().
     }
 
     override fun isPlaying(): Boolean = _isPlaying
 
     override fun getCurrentPositionMs(): Long {
-        // While a seek is pending (lastSeekMs >= 0), always return it.
-        // lastSeekMs is cleared ONLY by the OnSeekCompleteListener in play(),
-        // which is the single place we know the audio player has actually
-        // reached the target position.  Never clear it from the GL thread —
-        // audioPlayer.currentPosition is unreliable until the seek completes.
-        val seekPos = lastSeekMs
-        if (seekPos >= 0) return seekPos
-        return try {
-            audioPlayer?.currentPosition?.toLong() ?: 0L
-        } catch (e: Exception) { 0L }
+        // During active playback with audio started, use audio player as source of truth
+        if (_isPlaying && _audioStarted) {
+            return try {
+                val pos = audioPlayer?.currentPosition?.toLong() ?: _positionMs
+                if (pos >= 0) pos else _positionMs
+            } catch (_: Exception) { _positionMs }
+        }
+        // Otherwise (paused, seeking, or audio not yet started), use stored position
+        return _positionMs
     }
 
     override fun getDurationMs(): Long = try {
@@ -237,33 +253,34 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
 
         calculateMatrices()
 
-        // Process pending seek (coalesces multiple scrub events into one per frame)
-        val seekTarget = pendingSeekUs
+        // Process pending video seek (coalesces multiple scrub events into one per frame)
+        val seekTarget = pendingVideoSeekUs
         if (seekTarget != Long.MIN_VALUE) {
-            pendingSeekUs = Long.MIN_VALUE
+            pendingVideoSeekUs = Long.MIN_VALUE
             mainRenderer?.seekTo(seekTarget)
             gameplayRenderer?.seekTo(seekTarget)
         }
 
-        val audioPositionMs = getCurrentPositionMs()
+        val currentMs = getCurrentPositionMs()
 
-        // Auto-stop at trim end — use real audio position (not lastSeekMs)
-        // so the boundary is detected regardless of async seek state
-        if (_isPlaying) {
-            val dur = try { audioPlayer?.duration?.toLong() ?: 0L } catch (_: Exception) { 0L }
+        // Auto-stop at trim end
+        if (_isPlaying && _audioStarted) {
+            val dur = getDurationMs()
             if (dur > 0) {
                 val trimEndMs = (mainTrimEndFrac * dur).toLong()
-                val realAudioPos = try { audioPlayer?.currentPosition?.toLong() ?: 0L } catch (_: Exception) { 0L }
-                if (realAudioPos >= trimEndMs) {
+                if (currentMs >= trimEndMs) {
                     _isPlaying = false
+                    _audioStarted = false
+                    _positionMs = trimEndMs
                     try { audioPlayer?.pause() } catch (_: Exception) {}
+                    try { bgMusicPlayer?.pause() } catch (_: Exception) {}
                 }
             }
         }
 
-        // Use audio position or pending seek as the target time for decoding
+        // Feed decoder the current time
         val targetUs = if (seekTarget != Long.MIN_VALUE) seekTarget
-            else audioPositionMs * 1000L
+            else currentMs * 1000L
 
         mainRenderer?.render(mainMatrix, targetUs)
         gameplayRenderer?.render(gameplayMatrix, targetUs)
