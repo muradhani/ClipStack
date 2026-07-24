@@ -161,8 +161,9 @@ fun EditorScreen(
         }
     }
 
-    // Poll playback position at ~60fps for smooth cursor
+    // Poll playback position every frame for smooth cursor
     LaunchedEffect(Unit) {
+        var frameCount = 0
         while (isActive) {
             if (!isSeeking) {
                 val dur = videoEngine.getDurationMs()
@@ -171,11 +172,16 @@ fun EditorScreen(
                     currentTimeMs = videoEngine.getCurrentPositionMs()
                     progress = currentTimeMs.toFloat() / dur.toFloat()
                 }
+                isPlaying = videoEngine.isPlaying()
             }
-            isPlaying = videoEngine.isPlaying()
-            hasGameplay = videoEngine.hasGameplayVideo()
-            hasSubs = videoEngine.hasSubtitles()
-            delay(16)
+            // Check track presence less often (every 30 frames)
+            if (++frameCount % 30 == 0) {
+                hasGameplay = videoEngine.hasGameplayVideo()
+                hasSubs = videoEngine.hasSubtitles()
+            }
+            // Yield to frame clock — runs once per vsync when Compose recomposes
+            kotlinx.coroutines.yield()
+            delay(8) // ~120fps max poll rate, minimal overhead
         }
     }
 
@@ -444,12 +450,6 @@ fun EditorScreen(
         // ─── Timeline Card ───────────────────────────────────────────
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
             val clampedProg = progress.coerceIn(0f, 1f)
-            val animatedProg by androidx.compose.animation.core.animateFloatAsState(
-                targetValue = clampedProg,
-                animationSpec = if (isSeeking) androidx.compose.animation.core.snap()
-                    else androidx.compose.animation.core.tween(durationMillis = 50, easing = androidx.compose.animation.core.LinearEasing),
-                label = "playhead"
-            )
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = colors.s1,
@@ -506,7 +506,7 @@ fun EditorScreen(
                     BoxWithConstraints(modifier = Modifier.matchParentSize()) {
                         val trackStart = 72.dp // 64dp label + 8dp spacing
                         val trackWidth = maxWidth - trackStart
-                        val playheadX = trackStart + trackWidth * animatedProg
+                        val playheadX = trackStart + trackWidth * clampedProg
                         Box(
                             modifier = Modifier
                                 .offset(x = playheadX - 1.dp)
