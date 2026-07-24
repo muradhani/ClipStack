@@ -121,6 +121,11 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     override fun hasGameplayVideo(): Boolean = timeline.gameplayVideo != null
     override fun hasSubtitles(): Boolean = timeline.subtitles.isNotEmpty()
 
+    override fun setVolume(volume: Float) {
+        val vol = volume.coerceIn(0f, 1f)
+        try { audioPlayer?.setVolume(vol, vol) } catch (_: Exception) {}
+    }
+
     // ─── Audio ───────────────────────────────────────────────────
 
     private fun initAudioPlayer(uri: Uri) {

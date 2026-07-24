@@ -41,12 +41,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,10 +72,15 @@ import com.example.clipstack.common.ui.theme.Green
 import com.example.clipstack.common.ui.theme.LocalClipStackColors
 import com.example.clipstack.common.ui.theme.Violet
 import com.example.clipstack.core.renderer.VideoEngine
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+
+// Snapshot for undo/redo
+private data class EditorSnapshot(
+    val mainStart: Float, val mainEnd: Float,
+    val gameStart: Float, val gameEnd: Float,
+    val subStart: Float, val subEnd: Float,
+)
 
 @Composable
 fun EditorScreen(
@@ -82,6 +90,8 @@ fun EditorScreen(
     onLayout: () -> Unit,
     onGameplay: () -> Unit,
     onSubtitles: () -> Unit,
+    onAudio: () -> Unit = {},
+    onAspectRatio: () -> Unit = {},
 ) {
     val colors = LocalClipStackColors.current
     val editorBg = if (colors.isDark) Color(0xFF08080E) else Color(0xFFEAEAF4)
@@ -104,6 +114,45 @@ fun EditorScreen(
     var hasGameplay by remember { mutableStateOf(false) }
     var hasSubs by remember { mutableStateOf(false) }
 
+    // Undo/redo stacks
+    val undoStack = remember { mutableStateListOf<EditorSnapshot>() }
+    val redoStack = remember { mutableStateListOf<EditorSnapshot>() }
+    val canUndo = undoStack.isNotEmpty()
+    val canRedo = redoStack.isNotEmpty()
+
+    fun saveSnapshot() {
+        undoStack.add(EditorSnapshot(mainStart, mainEnd, gameStart, gameEnd, subStart, subEnd))
+        redoStack.clear()
+    }
+
+    fun undo() {
+        if (undoStack.isEmpty()) return
+        redoStack.add(EditorSnapshot(mainStart, mainEnd, gameStart, gameEnd, subStart, subEnd))
+        val snap = undoStack.removeLast()
+        mainStart = snap.mainStart; mainEnd = snap.mainEnd
+        gameStart = snap.gameStart; gameEnd = snap.gameEnd
+        subStart = snap.subStart; subEnd = snap.subEnd
+        videoEngine.setMainTrimFraction(mainStart, mainEnd)
+        val seekPos = (mainStart * durationMs).toLong()
+        videoEngine.seekTo(seekPos)
+        progress = if (durationMs > 0) seekPos.toFloat() / durationMs else 0f
+        currentTimeMs = seekPos
+    }
+
+    fun redo() {
+        if (redoStack.isEmpty()) return
+        undoStack.add(EditorSnapshot(mainStart, mainEnd, gameStart, gameEnd, subStart, subEnd))
+        val snap = redoStack.removeLast()
+        mainStart = snap.mainStart; mainEnd = snap.mainEnd
+        gameStart = snap.gameStart; gameEnd = snap.gameEnd
+        subStart = snap.subStart; subEnd = snap.subEnd
+        videoEngine.setMainTrimFraction(mainStart, mainEnd)
+        val seekPos = (mainStart * durationMs).toLong()
+        videoEngine.seekTo(seekPos)
+        progress = if (durationMs > 0) seekPos.toFloat() / durationMs else 0f
+        currentTimeMs = seekPos
+    }
+
     // Stop audio & reset when leaving the editor screen
     DisposableEffect(videoEngine) {
         onDispose {
@@ -112,7 +161,7 @@ fun EditorScreen(
         }
     }
 
-    // Poll playback position
+    // Poll playback position (fast — 50ms for smooth UI)
     LaunchedEffect(Unit) {
         while (isActive) {
             if (!isSeeking) {
@@ -123,13 +172,18 @@ fun EditorScreen(
                     progress = currentTimeMs.toFloat() / dur.toFloat()
                 }
             }
-            // Sync playing state
             isPlaying = videoEngine.isPlaying()
             hasGameplay = videoEngine.hasGameplayVideo()
             hasSubs = videoEngine.hasSubtitles()
-            delay(200)
+            delay(50)
         }
     }
+
+    // Trimmed time helpers
+    val trimStartMs = (mainStart * durationMs).toLong()
+    val trimEndMs = (mainEnd * durationMs).toLong()
+    val trimDurationMs = (trimEndMs - trimStartMs).coerceAtLeast(1L)
+    val posInTrimMs = (currentTimeMs - trimStartMs).coerceIn(0L, trimDurationMs)
 
     Column(
         modifier = Modifier
@@ -164,11 +218,11 @@ fun EditorScreen(
                 overflow = TextOverflow.Ellipsis,
             )
 
-            CircleButton(size = 32.dp, color = colors.s2, onClick = {}) {
-                Icon(Icons.Default.Undo, "Undo", tint = colors.mu, modifier = Modifier.size(14.dp))
+            CircleButton(size = 32.dp, color = colors.s2, onClick = { undo() }) {
+                Icon(Icons.Default.Undo, "Undo", tint = if (canUndo) colors.tx else colors.mu, modifier = Modifier.size(14.dp))
             }
-            CircleButton(size = 32.dp, color = colors.s2, onClick = {}) {
-                Icon(Icons.Default.Redo, "Redo", tint = colors.mu, modifier = Modifier.size(14.dp))
+            CircleButton(size = 32.dp, color = colors.s2, onClick = { redo() }) {
+                Icon(Icons.Default.Redo, "Redo", tint = if (canRedo) colors.tx else colors.mu, modifier = Modifier.size(14.dp))
             }
 
             Surface(
@@ -249,7 +303,7 @@ fun EditorScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = formatTime(currentTimeMs),
+                    text = formatTime(posInTrimMs),
                     color = colors.mu,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
@@ -328,7 +382,7 @@ fun EditorScreen(
 
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = formatTime(durationMs),
+                    text = formatTime(trimDurationMs),
                     color = colors.mu,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
@@ -395,29 +449,40 @@ fun EditorScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         TimelineTrack("MAIN VIDEO", "Morning Vlog.mp4", Violet,
                             startFraction = mainStart, endFraction = mainEnd,
+                            durationMs = durationMs,
                             onStartChange = { mainStart = it },
                             onEndChange = { mainEnd = it },
                             onDragEnd = { start, end ->
+                                saveSnapshot()
                                 videoEngine.setMainTrimFraction(start, end)
-                                videoEngine.seekTo((start * durationMs).toLong())
+                                val seekPos = (start * durationMs).toLong()
+                                videoEngine.seekTo(seekPos)
+                                progress = if (durationMs > 0) seekPos.toFloat() / durationMs else 0f
+                                currentTimeMs = seekPos
                             },
                         )
                         if (hasGameplay) {
                             TimelineTrack("GAMEPLAY", "Gameplay clip", Green,
                                 startFraction = gameStart, endFraction = gameEnd,
+                                durationMs = durationMs,
                                 onStartChange = { gameStart = it },
                                 onEndChange = { gameEnd = it },
                                 onDragEnd = { start, _ ->
-                                    videoEngine.seekTo((start * durationMs).toLong())
+                                    saveSnapshot()
+                                    val seekPos = (start * durationMs).toLong()
+                                    videoEngine.seekTo(seekPos)
+                                    progress = if (durationMs > 0) seekPos.toFloat() / durationMs else 0f
+                                    currentTimeMs = seekPos
                                 },
                             )
                         }
                         if (hasSubs) {
                             TimelineTrack("SUBTITLES", "Subscribe!", Amber,
                                 startFraction = subStart, endFraction = subEnd,
+                                durationMs = durationMs,
                                 onStartChange = { subStart = it },
                                 onEndChange = { subEnd = it },
-                                onDragEnd = { _, _ -> },
+                                onDragEnd = { _, _ -> saveSnapshot() },
                             )
                         }
                     }
@@ -462,7 +527,7 @@ fun EditorScreen(
                     ToolItem(Icons.Default.Layers, "Layout", colors.mu, onClick = onLayout)
                     ToolItem(Icons.Default.Videocam, "Gameplay", colors.mu, onClick = onGameplay)
                     ToolItem(Icons.Default.TextFields, "Subtitles", colors.mu, onClick = onSubtitles)
-                    ToolItem(Icons.Default.MusicNote, "Audio", colors.mu, onClick = {})
+                    ToolItem(Icons.Default.MusicNote, "Audio", colors.mu, onClick = onAudio)
                     ToolItem(
                         Icons.Default.FileDownload, "Export",
                         tint = Color.White,
@@ -484,12 +549,14 @@ private fun TimelineTrack(
     color: Color,
     startFraction: Float,
     endFraction: Float,
+    durationMs: Long = 0L,
     onStartChange: (Float) -> Unit,
     onEndChange: (Float) -> Unit,
     onDragEnd: (start: Float, end: Float) -> Unit,
 ) {
     val colors = LocalClipStackColors.current
     val handleThreshold = 40f
+    var isDragging by remember { mutableStateOf(false) }
 
     // Keep references stable so pointerInput(Unit) always sees the latest values
     val curStart by rememberUpdatedState(startFraction)
@@ -498,130 +565,157 @@ private fun TimelineTrack(
     val curOnEnd by rememberUpdatedState(onEndChange)
     val curOnDragEnd by rememberUpdatedState(onDragEnd)
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = label,
-            modifier = Modifier.width(64.dp),
-            color = colors.mu,
-            fontSize = 8.sp,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.5.sp,
-            maxLines = 1,
-        )
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = label,
+                modifier = Modifier.width(64.dp),
+                color = colors.mu,
+                fontSize = 8.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.5.sp,
+                maxLines = 1,
+            )
 
-        BoxWithConstraints(
-            modifier = Modifier
-                .weight(1f)
-                .height(32.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(color.copy(alpha = 0.10f))
-                .pointerInput(Unit) {
-                    val trackW = size.width.toFloat()
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val touchX = down.position.x
-                        val startPx = trackW * curStart
-                        val endPx = trackW * curEnd
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(32.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(color.copy(alpha = 0.10f))
+                    .pointerInput(Unit) {
+                        val trackW = size.width.toFloat()
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            isDragging = true
+                            val touchX = down.position.x
+                            val startPx = trackW * curStart
+                            val endPx = trackW * curEnd
 
-                        val distStart = kotlin.math.abs(touchX - startPx)
-                        val distEnd = kotlin.math.abs(touchX - endPx)
-                        val insideClip = touchX in startPx..endPx
+                            val distStart = kotlin.math.abs(touchX - startPx)
+                            val distEnd = kotlin.math.abs(touchX - endPx)
+                            val insideClip = touchX in startPx..endPx
 
-                        val mode = when {
-                            distStart < handleThreshold && distStart <= distEnd -> DragMode.START
-                            distEnd < handleThreshold && distEnd < distStart -> DragMode.END
-                            insideClip -> DragMode.MOVE
-                            else -> null
-                        }
-
-                        if (mode != null) {
-                            val clipWidth = curEnd - curStart
-                            val touchOffset = touchX - startPx
-
-                            drag(down.id) { change ->
-                                val frac = (change.position.x / trackW).coerceIn(0f, 1f)
-                                when (mode) {
-                                    DragMode.START -> curOnStart(frac.coerceAtMost(curEnd - 0.03f))
-                                    DragMode.END -> curOnEnd(frac.coerceAtLeast(curStart + 0.03f))
-                                    DragMode.MOVE -> {
-                                        val newStart = ((change.position.x - touchOffset) / trackW)
-                                            .coerceIn(0f, 1f - clipWidth)
-                                        curOnStart(newStart)
-                                        curOnEnd(newStart + clipWidth)
-                                    }
-                                }
-                                change.consume()
+                            val mode = when {
+                                distStart < handleThreshold && distStart <= distEnd -> DragMode.START
+                                distEnd < handleThreshold && distEnd < distStart -> DragMode.END
+                                insideClip -> DragMode.MOVE
+                                else -> null
                             }
-                            curOnDragEnd(curStart, curEnd)
+
+                            if (mode != null) {
+                                val clipWidth = curEnd - curStart
+                                val touchOffset = touchX - startPx
+
+                                drag(down.id) { change ->
+                                    val frac = (change.position.x / trackW).coerceIn(0f, 1f)
+                                    when (mode) {
+                                        DragMode.START -> curOnStart(frac.coerceAtMost(curEnd - 0.03f))
+                                        DragMode.END -> curOnEnd(frac.coerceAtLeast(curStart + 0.03f))
+                                        DragMode.MOVE -> {
+                                            val newStart = ((change.position.x - touchOffset) / trackW)
+                                                .coerceIn(0f, 1f - clipWidth)
+                                            curOnStart(newStart)
+                                            curOnEnd(newStart + clipWidth)
+                                        }
+                                    }
+                                    change.consume()
+                                }
+                                curOnDragEnd(curStart, curEnd)
+                            }
+                            isDragging = false
+                        }
+                    },
+            ) {
+                val clipStartDp = maxWidth * startFraction
+                val clipWidthDp = maxWidth * (endFraction - startFraction)
+
+                // Clip bar
+                Box(
+                    modifier = Modifier
+                        .offset(x = clipStartDp)
+                        .width(clipWidthDp.coerceAtLeast(8.dp))
+                        .fillMaxHeight()
+                        .padding(vertical = 2.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(color),
+                ) {
+                    // Clip name text
+                    Text(
+                        text = clipName,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 14.dp, end = 14.dp),
+                        color = Color.White,
+                        fontSize = 8.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+
+                    // Left handle grip
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 3.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        repeat(3) {
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 2.dp, height = 6.dp)
+                                    .clip(RoundedCornerShape(1.dp))
+                                    .background(Color.White.copy(alpha = 0.55f)),
+                            )
                         }
                     }
-                },
-        ) {
-            val clipStartDp = maxWidth * startFraction
-            val clipWidthDp = maxWidth * (endFraction - startFraction)
 
-            // Clip bar
-            Box(
+                    // Right handle grip
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 3.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        repeat(3) {
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 2.dp, height = 6.dp)
+                                    .clip(RoundedCornerShape(1.dp))
+                                    .background(Color.White.copy(alpha = 0.55f)),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Time indicators (show start/end timestamps when trimmed or dragging)
+        if (durationMs > 0 && (isDragging || startFraction > 0.01f || endFraction < 0.99f)) {
+            Row(
                 modifier = Modifier
-                    .offset(x = clipStartDp)
-                    .width(clipWidthDp.coerceAtLeast(8.dp))
-                    .fillMaxHeight()
-                    .padding(vertical = 2.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(color),
+                    .fillMaxWidth()
+                    .padding(start = 72.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                // Clip name text
                 Text(
-                    text = clipName,
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .padding(start = 14.dp, end = 14.dp),
-                    color = Color.White,
+                    text = formatTime((startFraction * durationMs).toLong()),
+                    color = color.copy(alpha = 0.8f),
                     fontSize = 8.sp,
                     fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
-
-                // Left handle grip
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .padding(start = 3.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    repeat(3) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 2.dp, height = 6.dp)
-                                .clip(RoundedCornerShape(1.dp))
-                                .background(Color.White.copy(alpha = 0.55f)),
-                        )
-                    }
-                }
-
-                // Right handle grip
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 3.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    repeat(3) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 2.dp, height = 6.dp)
-                                .clip(RoundedCornerShape(1.dp))
-                                .background(Color.White.copy(alpha = 0.55f)),
-                        )
-                    }
-                }
+                Text(
+                    text = formatTime((endFraction * durationMs).toLong()),
+                    color = color.copy(alpha = 0.8f),
+                    fontSize = 8.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
             }
         }
     }

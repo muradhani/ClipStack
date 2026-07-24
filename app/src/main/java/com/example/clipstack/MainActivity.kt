@@ -13,6 +13,9 @@ import com.example.clipstack.common.ui.theme.ClipStackTheme
 import com.example.clipstack.core.renderer.VideoEngine
 import com.example.clipstack.core.renderer.CompositionEngine
 import com.example.clipstack.feature.editor.EditorScreen
+import com.example.clipstack.feature.editor.AudioScreen
+import com.example.clipstack.feature.editor.AspectRatioScreen
+import com.example.clipstack.feature.editor.TranscriptionScreen
 import com.example.clipstack.feature.editor.SubtitleScreen
 import com.example.clipstack.feature.export.ExportScreen
 import com.example.clipstack.feature.home.HomeScreen
@@ -24,6 +27,7 @@ import com.example.clipstack.domain.LayoutType
 import org.koin.android.ext.android.inject
 
 import android.Manifest
+import android.net.Uri
 import android.os.Build
 import androidx.activity.result.contract.ActivityResultContracts
 
@@ -48,6 +52,8 @@ class MainActivity : ComponentActivity() {
                 val navController = rememberNavController()
                 // Tracks whether the picker is being opened for a gameplay video
                 var isPickingGameplay by remember { mutableStateOf(false) }
+                // Track the current main video URI for transcription
+                var currentVideoUri by remember { mutableStateOf<Uri?>(null) }
 
                 NavHost(navController = navController, startDestination = "splash") {
                     composable("splash") {
@@ -76,6 +82,7 @@ class MainActivity : ComponentActivity() {
                                     isPickingGameplay = false
                                     navController.navigate("layout")
                                 } else {
+                                    currentVideoUri = item.uri
                                     videoEngine.loadVideo(item.uri)
                                     (videoEngine as? CompositionEngine)?.setLayout(LayoutType.FULL_SCREEN)
                                     navController.navigate("editor") {
@@ -111,7 +118,22 @@ class MainActivity : ComponentActivity() {
                                 isPickingGameplay = true
                                 navController.navigate("picker")
                             },
-                            onSubtitles = { navController.navigate("subtitles") }
+                            onSubtitles = { navController.navigate("transcription") },
+                            onAudio = { navController.navigate("audio") },
+                            onAspectRatio = { navController.navigate("aspect_ratio") },
+                        )
+                    }
+                    composable("transcription") {
+                        TranscriptionScreen(
+                            videoEngine = videoEngine,
+                            videoUri = currentVideoUri,
+                            onBack = { navController.popBackStack() },
+                            onApplySubtitles = { segments ->
+                                segments.forEach { seg ->
+                                    (videoEngine as? CompositionEngine)?.addSubtitle(seg.text)
+                                }
+                                navController.popBackStack()
+                            }
                         )
                     }
                     composable("subtitles") {
@@ -119,6 +141,21 @@ class MainActivity : ComponentActivity() {
                             onBack = { navController.popBackStack() },
                             onSave = { text, style, color, posY ->
                                 (videoEngine as? CompositionEngine)?.addSubtitle(text)
+                                navController.popBackStack()
+                            }
+                        )
+                    }
+                    composable("audio") {
+                        AudioScreen(
+                            videoEngine = videoEngine,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+                    composable("aspect_ratio") {
+                        AspectRatioScreen(
+                            onBack = { navController.popBackStack() },
+                            onApply = { w, h ->
+                                // Aspect ratio change - for now just pop back
                                 navController.popBackStack()
                             }
                         )
