@@ -161,7 +161,7 @@ fun EditorScreen(
         }
     }
 
-    // Poll playback position (fast — 50ms for smooth UI)
+    // Poll playback position at ~60fps for smooth cursor
     LaunchedEffect(Unit) {
         while (isActive) {
             if (!isSeeking) {
@@ -175,7 +175,7 @@ fun EditorScreen(
             isPlaying = videoEngine.isPlaying()
             hasGameplay = videoEngine.hasGameplayVideo()
             hasSubs = videoEngine.hasSubtitles()
-            delay(50)
+            delay(16)
         }
     }
 
@@ -444,6 +444,12 @@ fun EditorScreen(
         // ─── Timeline Card ───────────────────────────────────────────
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
             val clampedProg = progress.coerceIn(0f, 1f)
+            val animatedProg by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = clampedProg,
+                animationSpec = if (isSeeking) androidx.compose.animation.core.snap()
+                    else androidx.compose.animation.core.tween(durationMillis = 50, easing = androidx.compose.animation.core.LinearEasing),
+                label = "playhead"
+            )
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = colors.s1,
@@ -500,7 +506,7 @@ fun EditorScreen(
                     BoxWithConstraints(modifier = Modifier.matchParentSize()) {
                         val trackStart = 72.dp // 64dp label + 8dp spacing
                         val trackWidth = maxWidth - trackStart
-                        val playheadX = trackStart + trackWidth * clampedProg
+                        val playheadX = trackStart + trackWidth * animatedProg
                         Box(
                             modifier = Modifier
                                 .offset(x = playheadX - 1.dp)
