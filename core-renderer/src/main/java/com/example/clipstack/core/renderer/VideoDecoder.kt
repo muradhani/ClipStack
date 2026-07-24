@@ -124,9 +124,16 @@ class VideoDecoder(
                         if (outputIndex >= 0) {
                             val isEosFrame = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                             if (isEosFrame) isEos = true
-                            val doRender = info.size != 0
+                            // Only render frames near the seek target to the
+                            // SurfaceTexture — skip earlier frames so the
+                            // preview jumps directly to the target instead of
+                            // showing a fast-forward effect during seeks.
+                            val target = targetTimeUs
+                            val nearTarget = target < 0
+                                    || info.presentationTimeUs >= target - 100_000L
+                            val doRender = info.size != 0 && nearTarget
                             codec.releaseOutputBuffer(outputIndex, doRender)
-                            if (doRender) {
+                            if (info.size != 0) {
                                 lastPtsUs = info.presentationTimeUs
                                 return info.presentationTimeUs
                             }
