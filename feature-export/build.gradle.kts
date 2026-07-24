@@ -24,6 +24,7 @@ dependencies {
     implementation(project(":domain"))
     implementation(project(":core-export"))
     implementation(project(":core-renderer"))
+    implementation(project(":data"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

@@ -53,11 +53,13 @@ import com.example.clipstack.common.ui.theme.Violet
 fun SettingsScreen(
     onBack: () -> Unit,
     isDarkTheme: Boolean,
-    onToggleTheme: () -> Unit
+    onToggleTheme: () -> Unit,
+    hardwareAccelerationEnabled: Boolean = true,
+    onHardwareAccelerationChanged: (Boolean) -> Unit = {},
+    notificationsEnabled: Boolean = true,
+    onNotificationsChanged: (Boolean) -> Unit = {},
 ) {
     val colors = LocalClipStackColors.current
-    var hardwareAccelerationEnabled by remember { mutableStateOf(true) }
-    var notificationsEnabled by remember { mutableStateOf(true) }
 
     Column(
         modifier = Modifier
@@ -102,7 +104,7 @@ fun SettingsScreen(
                     trailing = {
                         ClipStackSwitch(
                             checked = hardwareAccelerationEnabled,
-                            onCheckedChange = { hardwareAccelerationEnabled = it }
+                            onCheckedChange = { onHardwareAccelerationChanged(it) }
                         )
                     }
                 )
@@ -142,7 +144,7 @@ fun SettingsScreen(
                     trailing = {
                         ClipStackSwitch(
                             checked = notificationsEnabled,
-                            onCheckedChange = { notificationsEnabled = it }
+                            onCheckedChange = { onNotificationsChanged(it) }
                         )
                     }
                 )

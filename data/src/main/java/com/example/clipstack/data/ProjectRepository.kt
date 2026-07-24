@@ -2,6 +2,7 @@ package com.example.clipstack.data
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
@@ -68,28 +69,34 @@ class ProjectRepository(private val context: Context) {
     private fun parseProjects(json: String): List<SavedProject> {
         return try {
             val arr = JSONArray(json)
-            (0 until arr.length()).map { i ->
-                val obj = arr.getJSONObject(i)
-                SavedProject(
-                    id = obj.getString("id"),
-                    name = obj.optString("name", "Untitled"),
-                    mainVideoUri = obj.optString("mainVideoUri", null),
-                    gameplayVideoUri = obj.optString("gameplayVideoUri", null),
-                    layout = obj.optString("layout", "FULL_SCREEN"),
-                    aspectRatioW = obj.optDouble("aspectRatioW", 9.0).toFloat(),
-                    aspectRatioH = obj.optDouble("aspectRatioH", 16.0).toFloat(),
-                    trimStart = obj.optDouble("trimStart", 0.0).toFloat(),
-                    trimEnd = obj.optDouble("trimEnd", 1.0).toFloat(),
-                    bgMusicUri = obj.optString("bgMusicUri", null),
-                    bgMusicVolume = obj.optDouble("bgMusicVolume", 0.5).toFloat(),
-                    subtitles = run {
-                        val subs = obj.optJSONArray("subtitles") ?: JSONArray()
-                        (0 until subs.length()).map { subs.getString(it) }
-                    },
-                    createdAt = obj.optLong("createdAt", 0L)
-                )
+            (0 until arr.length()).mapNotNull { i ->
+                try {
+                    val obj = arr.getJSONObject(i)
+                    SavedProject(
+                        id = obj.getString("id"),
+                        name = obj.optString("name", "Untitled"),
+                        mainVideoUri = obj.optString("mainVideoUri", null),
+                        gameplayVideoUri = obj.optString("gameplayVideoUri", null),
+                        layout = obj.optString("layout", "FULL_SCREEN"),
+                        aspectRatioW = obj.optDouble("aspectRatioW", 9.0).toFloat(),
+                        aspectRatioH = obj.optDouble("aspectRatioH", 16.0).toFloat(),
+                        trimStart = obj.optDouble("trimStart", 0.0).toFloat(),
+                        trimEnd = obj.optDouble("trimEnd", 1.0).toFloat(),
+                        bgMusicUri = obj.optString("bgMusicUri", null),
+                        bgMusicVolume = obj.optDouble("bgMusicVolume", 0.5).toFloat(),
+                        subtitles = run {
+                            val subs = obj.optJSONArray("subtitles") ?: JSONArray()
+                            (0 until subs.length()).map { subs.getString(it) }
+                        },
+                        createdAt = obj.optLong("createdAt", 0L)
+                    )
+                } catch (e: Exception) {
+                    Log.w(TAG, "Skipping corrupt project entry at index $i", e)
+                    null
+                }
             }
         } catch (e: Exception) {
+            Log.e(TAG, "Failed to parse projects JSON, resetting", e)
             emptyList()
         }
     }
@@ -114,5 +121,9 @@ class ProjectRepository(private val context: Context) {
             })
         }
         return arr.toString()
+    }
+
+    companion object {
+        private const val TAG = "ProjectRepository"
     }
 }

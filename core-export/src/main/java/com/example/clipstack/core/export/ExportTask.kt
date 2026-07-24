@@ -35,7 +35,8 @@ class ExportTask(
         val layout: LayoutType = LayoutType.FULL_SCREEN,
         val subtitles: List<Subtitle> = emptyList(),
         val trimStartFrac: Float = 0f,
-        val trimEndFrac: Float = 1f
+        val trimEndFrac: Float = 1f,
+        val useHardwareAcceleration: Boolean = true
     )
 
     suspend fun execute(onProgress: (Float) -> Unit) = withContext(Dispatchers.Default) {
@@ -48,7 +49,8 @@ class ExportTask(
         val encoder = VideoEncoder(
             config.width, config.height,
             bitRate = config.bitRate,
-            frameRate = config.fps
+            frameRate = config.fps,
+            useHardwareAcceleration = config.useHardwareAcceleration
         )
         val engine = CompositionEngine(context)
 
@@ -56,32 +58,27 @@ class ExportTask(
             encoder.prepare(muxer)
             engine.attachSurface(encoder.getInputSurface(), config.width, config.height)
 
-            // Allow the GL context and surface to initialise
-            delay(300)
+            delay(GL_INIT_DELAY_MS)
 
-            // Load the project's media into the offline engine
             engine.loadVideo(config.mainVideoUri)
             config.gameplayVideoUri?.let { engine.addGameplayVideo(it) }
             engine.setLayout(config.layout)
             config.subtitles.forEach { engine.addSubtitle(it.text) }
 
-            // Wait for decoders to start producing frames
-            delay(500)
+            delay(DECODER_WARMUP_DELAY_MS)
 
             val frameCount = (exportDurationMs / 1000.0 * config.fps).toInt().coerceAtLeast(1)
-            val frameDurationUs = 1_000_000L / config.fps
+            val frameDurationUs = MICROSECONDS_PER_SECOND / config.fps
 
-            // Seek to the first frame so the decoder has time to produce it
             engine.seekTo(trimStartMs)
-            delay(200)
+            delay(SEEK_SETTLE_DELAY_MS)
 
             for (i in 0 until frameCount) {
                 val frameTimeMs = trimStartMs + (i * 1000L / config.fps)
                 val presentationUs = i.toLong() * frameDurationUs
 
                 engine.seekTo(frameTimeMs)
-                // Brief yield so the decoder thread can decode the next frame
-                delay(8)
+                delay(FRAME_DECODE_YIELD_MS)
                 engine.renderFrameBlocking(presentationUs * 1000L)
 
                 encoder.drain(false)
@@ -117,5 +114,11 @@ class ExportTask(
     companion object {
         private const val TAG = "ExportTask"
         private const val DEFAULT_DURATION_MS = 10_000L
+        // Timing constants for GL/decoder synchronization
+        private const val GL_INIT_DELAY_MS = 300L
+        private const val DECODER_WARMUP_DELAY_MS = 500L
+        private const val SEEK_SETTLE_DELAY_MS = 200L
+        private const val FRAME_DECODE_YIELD_MS = 8L
+        private const val MICROSECONDS_PER_SECOND = 1_000_000L
     }
 }

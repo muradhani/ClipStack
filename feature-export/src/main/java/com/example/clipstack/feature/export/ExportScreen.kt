@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -41,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -82,7 +84,8 @@ fun ExportScreen(
     viewModel: ExportViewModel,
     onBack: () -> Unit,
     onSaveToGallery: () -> Unit,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    videoDurationMs: Long = 0L
 ) {
     val colors = LocalClipStackColors.current
     var resolution by remember { mutableStateOf("1080p") }
@@ -111,17 +114,18 @@ fun ExportScreen(
         )
     }
 
-    val estimatedSize = remember(resolution, fps, quality) {
+    val estimatedSize = remember(resolution, fps, quality, videoDurationMs) {
+        val bitRate = when (quality) {
+            "Good" -> 5_000_000L
+            "Ultra" -> 20_000_000L
+            else -> 10_000_000L
+        }
+        val durationSec = if (videoDurationMs > 0) videoDurationMs / 1000.0 else 30.0
+        val bytes = (bitRate * durationSec / 8).toLong()
         when {
-            resolution == "1080p" && fps == 60 && quality == "Ultra" -> "196 MB"
-            resolution == "1080p" && fps == 60 -> "128 MB"
-            resolution == "1080p" && quality == "Ultra" -> "172 MB"
-            resolution == "1080p" -> "112 MB"
-            fps == 60 && quality == "Ultra" -> "142 MB"
-            fps == 60 -> "96 MB"
-            quality == "Ultra" -> "118 MB"
-            quality == "Best" -> "84 MB"
-            else -> "58 MB"
+            bytes >= 1_073_741_824 -> "%.1f GB".format(bytes / 1_073_741_824.0)
+            bytes >= 1_048_576 -> "%d MB".format(bytes / 1_048_576)
+            else -> "%d KB".format(bytes / 1024)
         }
     }
 
@@ -151,7 +155,8 @@ fun ExportScreen(
 
             is ExportViewModel.ExportState.Exporting -> ExportingState(
                 modifier = Modifier.padding(innerPadding),
-                progress = animatedProgress
+                progress = animatedProgress,
+                onCancel = { viewModel.cancelExport() }
             )
 
             else -> Column(
@@ -439,10 +444,37 @@ private fun FileSizeCard(
 @Composable
 private fun ExportingState(
     modifier: Modifier = Modifier,
-    progress: Float
+    progress: Float,
+    onCancel: () -> Unit = {}
 ) {
     val colors = LocalClipStackColors.current
     val percentage = (progress * 100).roundToInt()
+    var showCancelDialog by remember { mutableStateOf(false) }
+
+    if (showCancelDialog) {
+        AlertDialog(
+            onDismissRequest = { showCancelDialog = false },
+            title = { Text("Cancel Export?", fontWeight = FontWeight.SemiBold) },
+            text = { Text("This will discard all progress. Are you sure?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showCancelDialog = false
+                    onCancel()
+                }) {
+                    Text("Cancel Export", color = Color(0xFFFF4444))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCancelDialog = false }) {
+                    Text("Continue", color = Violet)
+                }
+            },
+            containerColor = colors.s1,
+            titleContentColor = colors.tx,
+            textContentColor = colors.mu
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -500,6 +532,17 @@ private fun ExportingState(
                     fontSize = 12.sp,
                     lineHeight = 17.sp
                 )
+                TextButton(
+                    onClick = { showCancelDialog = true },
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) {
+                    Text(
+                        text = "Cancel",
+                        color = colors.mu,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
     }
