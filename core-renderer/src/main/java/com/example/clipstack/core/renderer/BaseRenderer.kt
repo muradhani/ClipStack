@@ -80,6 +80,25 @@ abstract class BaseRenderer : VideoEngine {
         }
     }
 
+    /**
+     * Renders a single frame synchronously, blocking until the GL thread completes.
+     * Used for offline export where each frame must finish before the encoder drains.
+     */
+    fun renderFrameBlocking(timestampNs: Long) {
+        val latch = CountDownLatch(1)
+        handler.post {
+            if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                onDrawFrame()
+                if (timestampNs != -1L) {
+                    eglCore?.setPresentationTime(eglSurface, timestampNs)
+                }
+                eglCore?.swapBuffers(eglSurface)
+            }
+            latch.countDown()
+        }
+        latch.await()
+    }
+
     override fun release() {
         val latch = CountDownLatch(1)
         handler.post {
