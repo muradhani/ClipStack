@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -110,6 +111,7 @@ fun EditorScreen(
             .fillMaxSize()
             .background(editorBg)
             .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
         // ─── Top Bar ─────────────────────────────────────────────────
         Row(
@@ -358,43 +360,42 @@ fun EditorScreen(
 
         // ─── Timeline Card ───────────────────────────────────────────
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+            val clampedProg = progress.coerceIn(0f, 1f)
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = colors.s1,
                 shadowElevation = if (colors.isDark) 0.dp else 2.dp,
             ) {
-                BoxWithConstraints(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
-                    val clampedProg = progress.coerceIn(0f, 1f)
-
+                    // Tracks (determine the height)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         TimelineTrack("MAIN VIDEO", "Morning Vlog.mp4", Violet, 0.02f, 0.88f)
                         TimelineTrack("GAMEPLAY", "Gameplay clip", Green, 0.02f, 0.68f)
                         TimelineTrack("SUBTITLES", "Subscribe!", Amber, 0.20f, 0.55f)
                     }
 
-                    // Cyan playhead line
-                    val playheadX = maxWidth * clampedProg
-                    Box(
-                        modifier = Modifier
-                            .offset(x = playheadX - 1.dp)
-                            .width(2.dp)
-                            .fillMaxHeight()
-                            .background(Cyan.copy(alpha = 0.9f))
-                            .align(Alignment.TopStart),
-                    )
-                    // Playhead diamond
-                    Box(
-                        modifier = Modifier
-                            .offset(x = playheadX - 5.dp, y = (-4).dp)
-                            .size(10.dp)
-                            .rotate(45f)
-                            .background(Cyan)
-                            .align(Alignment.TopStart),
-                    )
+                    // Playhead overlay — matchParentSize so it doesn't expand the Box
+                    BoxWithConstraints(modifier = Modifier.matchParentSize()) {
+                        val playheadX = maxWidth * clampedProg
+                        Box(
+                            modifier = Modifier
+                                .offset(x = playheadX - 1.dp)
+                                .width(2.dp)
+                                .fillMaxHeight()
+                                .background(Cyan.copy(alpha = 0.9f)),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .offset(x = playheadX - 5.dp, y = (-4).dp)
+                                .size(10.dp)
+                                .rotate(45f)
+                                .background(Cyan),
+                        )
+                    }
                 }
             }
         }
