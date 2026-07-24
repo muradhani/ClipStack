@@ -108,13 +108,13 @@ fun HomeScreen(
                         )
                     )
                     .clickable(onClick = onNewProject)
-                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                    .padding(20.dp)
             ) {
                 // Decorative circle
                 Box(
                     modifier = Modifier
-                        .size(96.dp)
-                        .offset(x = 110.dp, y = (-24).dp)
+                        .size(128.dp)
+                        .offset(x = 100.dp, y = (-32).dp)
                         .clip(CircleShape)
                         .background(Cyan.copy(alpha = 0.25f))
                         .align(Alignment.TopEnd)
@@ -125,8 +125,8 @@ fun HomeScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(18.dp))
                             .background(Color.White.copy(alpha = 0.18f)),
                         contentAlignment = Alignment.Center
                     ) {
@@ -134,7 +134,7 @@ fun HomeScreen(
                             Icons.Default.Add,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(26.dp)
+                            modifier = Modifier.size(30.dp)
                         )
                     }
                     Spacer(modifier = Modifier.width(16.dp))
