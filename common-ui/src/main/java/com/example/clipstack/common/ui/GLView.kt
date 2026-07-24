@@ -1,5 +1,6 @@
 package com.example.clipstack.common.ui
 
+import android.graphics.PixelFormat
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,7 +24,12 @@ fun GLView(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val surfaceView = remember { SurfaceView(context) }
+    val surfaceView = remember {
+        SurfaceView(context).apply {
+            // Force 32-bit RGBA for accurate color reproduction
+            holder.setFormat(PixelFormat.RGBA_8888)
+        }
+    }
 
     DisposableEffect(engine) {
         val callback = object : SurfaceHolder.Callback {
