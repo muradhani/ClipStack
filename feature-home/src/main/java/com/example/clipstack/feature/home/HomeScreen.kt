@@ -1,162 +1,307 @@
 package com.example.clipstack.feature.home
 
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.clipstack.common.ui.components.PrimaryButton
+import androidx.compose.ui.unit.sp
+import com.example.clipstack.common.ui.theme.*
 
 @Composable
 fun HomeScreen(
     onNewProject: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    Scaffold(
-        topBar = {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(24.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "Good afternoon",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = Color.Gray
-                    )
-                    Text(
-                        text = "ClipStack",
-                        style = MaterialTheme.typography.headlineLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.background(Color.White, RoundedCornerShape(12.dp))
+    val colors = LocalClipStackColors.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.bg)
+            .statusBarsPadding()
+    ) {
+        // Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "Good afternoon",
+                    color = colors.mu,
+                    fontSize = 11.sp
+                )
+                Text(
+                    text = "ClipStack",
+                    color = colors.tx,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 22.sp,
+                    letterSpacing = (-0.32).sp
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(colors.s2)
+                        .clickable(onClick = onOpenSettings),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Settings, contentDescription = "Settings")
+                    Icon(
+                        Icons.Default.Settings,
+                        contentDescription = "Settings",
+                        tint = colors.mu,
+                        modifier = Modifier.size(17.dp)
+                    )
                 }
             }
         }
-    ) { innerPadding ->
+
+        // Scrollable content
         Column(
             modifier = Modifier
-                .padding(innerPadding)
-                .fillMaxSize()
-                .padding(horizontal = 24.dp)
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
-            // New Project Card
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // New Project CTA
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(180.dp)
+                    .clip(RoundedCornerShape(22.dp))
                     .background(
-                        brush = Brush.linearGradient(
-                            colors = listOf(Color(0xFF7B61FF), Color(0xFFB8AAFF))
-                        ),
-                        shape = RoundedCornerShape(32.dp)
+                        Brush.linearGradient(
+                            colors = listOf(
+                                Violet.copy(alpha = 0.88f),
+                                VioletDark
+                            )
+                        )
                     )
-                    .padding(24.dp)
+                    .clickable(onClick = onNewProject)
+                    .padding(20.dp)
             ) {
+                // Decorative circle
+                Box(
+                    modifier = Modifier
+                        .size(128.dp)
+                        .offset(x = 100.dp, y = (-32).dp)
+                        .clip(CircleShape)
+                        .background(Cyan.copy(alpha = 0.25f))
+                        .align(Alignment.TopEnd)
+                )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(64.dp)
-                            .background(Color.White.copy(alpha = 0.2f), RoundedCornerShape(20.dp)),
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color.White.copy(alpha = 0.18f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(30.dp)
+                        )
                     }
-                    Spacer(modifier = Modifier.width(20.dp))
-                    Column {
+                    Spacer(modifier = Modifier.width(16.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "New Project",
-                            style = MaterialTheme.typography.titleLarge,
                             color = Color.White,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp
                         )
                         Text(
                             text = "Import video & start editing",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = Color.White.copy(alpha = 0.8f)
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 13.sp
                         )
                     }
+                    Icon(
+                        Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.5f),
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
-                
-                Button(
-                    onClick = onNewProject,
-                    modifier = Modifier.align(Alignment.CenterEnd),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent)
+            }
+
+            // Templates
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Custom arrow icon if needed
+                    Text(
+                        text = "Templates",
+                        color = colors.tx,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 16.sp
+                    )
+                    Text(
+                        text = "See all",
+                        color = Violet,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    listOf(
+                        "Gameplay Split" to "Popular",
+                        "Travel Story" to "Trending",
+                        "Reaction Cam" to "New",
+                        "Tutorial Style" to ""
+                    ).forEach { (title, tag) ->
+                        TemplateCard(title = title, tag = tag, colors = colors, onClick = onNewProject)
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(32.dp))
+            // Recent Projects
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Recent Projects",
+                        color = colors.tx,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 16.sp
+                    )
+                    Text(
+                        text = "See all",
+                        color = Violet,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
 
-            Text(
-                text = "Templates",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-            
-            // Templates placeholder
-            Row(modifier = Modifier.padding(vertical = 16.dp)) {
-                TemplateItem("Gameplay Split")
-                Spacer(modifier = Modifier.width(16.dp))
-                TemplateItem("Travel Story")
+                // Empty state
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(120.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(colors.s1),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No recent projects yet",
+                        color = colors.mu,
+                        fontSize = 13.sp
+                    )
+                }
             }
 
-            Spacer(modifier = Modifier.height(32.dp))
-
-            Text(
-                text = "Recent Projects",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
-            
-            // Recents placeholder
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("No recent projects yet", color = Color.Gray)
-            }
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }
 
 @Composable
-fun TemplateItem(title: String) {
-    Column(modifier = Modifier.width(140.dp)) {
+private fun TemplateCard(
+    title: String,
+    tag: String,
+    colors: ClipStackColors,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(112.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.s1)
+            .clickable(onClick = onClick)
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(200.dp)
-                .background(Color.LightGray, RoundedCornerShape(24.dp))
-        )
-        Text(
-            text = title,
-            modifier = Modifier.padding(top = 8.dp),
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = FontWeight.Medium
-        )
+                .height(190.dp)
+                .background(colors.s2)
+        ) {
+            // Gradient overlay
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.5f)),
+                            startY = 100f
+                        )
+                    )
+            )
+            if (tag.isNotEmpty()) {
+                val tagColor = when (tag) {
+                    "Popular" -> Violet
+                    "Trending" -> Amber
+                    else -> Cyan
+                }
+                Box(
+                    modifier = Modifier
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(tagColor)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .align(Alignment.TopStart)
+                ) {
+                    Text(
+                        text = tag,
+                        color = if (tag == "Trending") Color.Black else Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.sp
+                    )
+                }
+            }
+        }
+        Box(modifier = Modifier.padding(8.dp)) {
+            Text(
+                text = title,
+                color = colors.tx,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.sp
+            )
+        }
     }
 }
+

@@ -7,86 +7,89 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.clipstack.common.ui.components.BackBar
 import com.example.clipstack.common.ui.components.PrimaryButton
+import com.example.clipstack.common.ui.theme.*
 import com.example.clipstack.domain.LayoutType
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LayoutSelectionScreen(
     onLayoutSelected: (LayoutType) -> Unit,
     onBack: () -> Unit
 ) {
+    val colors = LocalClipStackColors.current
     var selectedLayout by remember { mutableStateOf(LayoutType.TOP_BOTTOM) }
 
-    Scaffold(
-        topBar = {
-            CenterAlignedTopAppBar(
-                title = { Text("Layout", fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    TextButton(onClick = { onLayoutSelected(selectedLayout) }) {
-                        Text("Apply", color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-            )
-        },
-        bottomBar = {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.bg)
+            .statusBarsPadding()
+    ) {
+        BackBar(
+            title = "Layout",
+            onBack = onBack,
+            rightContent = {
+                Text(
+                    text = "Apply",
+                    color = Violet,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    modifier = Modifier.clickable { onLayoutSelected(selectedLayout) }
+                )
+            }
+        )
+
+        Text(
+            text = "Choose how your videos are arranged on screen",
+            color = colors.mu,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+        )
+
+        val layouts = listOf(
+            LayoutInfo(LayoutType.TOP_BOTTOM, "Top & Bottom", "Classic split"),
+            LayoutInfo(LayoutType.LEFT_RIGHT, "Left & Right", "Side by side"),
+            LayoutInfo(LayoutType.PICTURE_IN_PICTURE, "Picture-in-Picture", "Overlay style"),
+            LayoutInfo(LayoutType.FULL_SCREEN, "Blurred Background", "Cinematic feel")
+        )
+
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(layouts) { info ->
+                LayoutCard(
+                    info = info,
+                    isSelected = selectedLayout == info.type,
+                    onClick = { selectedLayout = info.type },
+                    colors = colors
+                )
+            }
+        }
+
+        Box(modifier = Modifier.padding(20.dp)) {
             PrimaryButton(
                 text = "Apply Layout",
-                onClick = { onLayoutSelected(selectedLayout) },
-                modifier = Modifier.padding(24.dp)
+                onClick = { onLayoutSelected(selectedLayout) }
             )
-        }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .padding(innerPadding)
-                .fillMaxSize()
-                .padding(horizontal = 24.dp)
-        ) {
-            Text(
-                text = "Choose how your videos are arranged on screen",
-                style = MaterialTheme.typography.bodyLarge,
-                color = Color.Gray,
-                modifier = Modifier.padding(bottom = 24.dp)
-            )
-
-            val layouts = listOf(
-                LayoutInfo(LayoutType.TOP_BOTTOM, "Top & Bottom", "Classic split"),
-                LayoutInfo(LayoutType.LEFT_RIGHT, "Left & Right", "Side by side"),
-                LayoutInfo(LayoutType.PICTURE_IN_PICTURE, "Picture in Picture", "Overlay style"),
-                LayoutInfo(LayoutType.FULL_SCREEN, "Full Screen", "Single video")
-            )
-
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                items(layouts) { info ->
-                    LayoutCard(
-                        info = info,
-                        isSelected = selectedLayout == info.type,
-                        onClick = { selectedLayout = info.type }
-                    )
-                }
-            }
         }
     }
 }
@@ -94,88 +97,148 @@ fun LayoutSelectionScreen(
 data class LayoutInfo(val type: LayoutType, val title: String, val subtitle: String)
 
 @Composable
-fun LayoutCard(
+private fun LayoutCard(
     info: LayoutInfo,
     isSelected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    colors: ClipStackColors
 ) {
-    val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
-    val backgroundColor = if (isSelected) Color.White else Color(0xFFF7F7F9)
-
-    Card(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(colors.s1)
+            .border(
+                width = 2.dp,
+                color = if (isSelected) Violet else Color.Transparent,
+                shape = RoundedCornerShape(20.dp)
+            )
             .clickable(onClick = onClick)
-            .border(2.dp, borderColor, RoundedCornerShape(24.dp)),
-        shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = backgroundColor)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            // Visual Preview Box
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(160.dp)
-                    .background(Color.White, RoundedCornerShape(16.dp))
-                    .padding(8.dp)
+        // Preview
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(9f / 16f)
+                .clip(RoundedCornerShape(10.dp))
+        ) {
+            LayoutPreview(type = info.type, colors = colors)
+        }
+
+        Column {
+            Text(
+                text = info.title,
+                color = colors.tx,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp
+            )
+            Text(
+                text = info.subtitle,
+                color = colors.mu,
+                fontSize = 10.sp
+            )
+        }
+
+        if (isSelected) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                LayoutPreview(type = info.type)
-            }
-            
-            Spacer(modifier = Modifier.height(16.dp))
-            
-            Text(text = info.title, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            Text(text = info.subtitle, color = Color.Gray, fontSize = 12.sp)
-            
-            if (isSelected) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(top = 8.dp)
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(Violet),
+                    contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        Icons.Default.CheckCircle, 
-                        contentDescription = null, 
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
+                        Icons.Default.Check,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(8.dp)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Selected", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
+                Text(
+                    text = "Selected",
+                    color = Violet,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 10.sp
+                )
             }
         }
     }
 }
 
 @Composable
-fun LayoutPreview(type: LayoutType) {
-    Box(modifier = Modifier.fillMaxSize().background(Color(0xFFE5E5EA), RoundedCornerShape(8.dp))) {
-        when (type) {
-            LayoutType.TOP_BOTTOM -> {
-                Column {
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth().background(Color(0xFF7B61FF), RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)))
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth().background(Color(0xFF4CAF50), RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp)))
-                }
+private fun LayoutPreview(type: LayoutType, colors: ClipStackColors) {
+    when (type) {
+        LayoutType.TOP_BOTTOM -> {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(Violet)
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(Green)
+                )
             }
-            LayoutType.LEFT_RIGHT -> {
-                Row {
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight().background(Color(0xFF7B61FF), RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp)))
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight().background(Color(0xFF4CAF50), RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp)))
-                }
+        }
+        LayoutType.LEFT_RIGHT -> {
+            Row(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(Violet)
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(Green)
+                )
             }
-            LayoutType.PICTURE_IN_PICTURE -> {
-                Box(modifier = Modifier.fillMaxSize().background(Color(0xFF7B61FF), RoundedCornerShape(8.dp)))
+        }
+        LayoutType.PICTURE_IN_PICTURE -> {
+            Box(modifier = Modifier.fillMaxSize().background(Violet)) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp)
-                        .size(width = 30.dp, height = 50.dp)
-                        .background(Color(0xFF4CAF50), RoundedCornerShape(4.dp))
+                        .fillMaxWidth(0.33f)
+                        .fillMaxHeight(0.33f)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Green)
+                        .border(2.dp, Color.White, RoundedCornerShape(5.dp))
                 )
             }
-            LayoutType.FULL_SCREEN -> {
-                Box(modifier = Modifier.fillMaxSize().background(Color(0xFF7B61FF), RoundedCornerShape(8.dp)))
+        }
+        LayoutType.FULL_SCREEN -> {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Blurred background effect
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Violet.copy(alpha = 0.4f))
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth(0.8f)
+                        .fillMaxHeight(0.5f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Violet)
+                        .border(1.5.dp, Cyan.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                )
             }
         }
     }

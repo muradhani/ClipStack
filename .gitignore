@@ -15,14 +15,4 @@
 local.properties
 
 # Project exclude paths
-/common-ui/build/
-/core-export/build/
-/core-media/build/
-/core-opengl/build/
-/core-renderer/build/
-/domain/build/
-/feature-editor/build/
-/feature-export/build/
-/feature-home/build/
-/feature-project/build/
-/feature-settings/build/
+**/build/

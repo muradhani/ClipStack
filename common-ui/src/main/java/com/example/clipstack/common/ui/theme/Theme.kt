@@ -6,35 +6,67 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 
+/**
+ * Extended palette accessible via LocalClipStackColors.
+ */
+data class ClipStackColors(
+    val bg: Color,
+    val s1: Color,
+    val s2: Color,
+    val s3: Color,
+    val tx: Color,
+    val mu: Color,
+    val border: Color,
+    val violet: Color = Violet,
+    val cyan: Color = Cyan,
+    val green: Color = Green,
+    val amber: Color = Amber,
+    val isDark: Boolean
+)
+
+val LocalClipStackColors = compositionLocalOf {
+    ClipStackColors(
+        bg = DarkBg, s1 = DarkS1, s2 = DarkS2, s3 = DarkS3,
+        tx = DarkText, mu = DarkMuted, border = DarkBorder, isDark = true
+    )
+}
+
 private val DarkColorScheme = darkColorScheme(
-    primary = PurplePrimary,
-    secondary = PurpleLight,
-    tertiary = SuccessGreen,
-    background = TextDark,
-    surface = TextDark,
-    onPrimary = SurfaceWhite,
-    onSecondary = TextDark,
-    onTertiary = SurfaceWhite,
-    onBackground = SurfaceWhite,
-    onSurface = SurfaceWhite
+    primary = Violet,
+    secondary = Cyan,
+    tertiary = Green,
+    background = DarkBg,
+    surface = DarkS1,
+    surfaceVariant = DarkS2,
+    onPrimary = Color.White,
+    onSecondary = Color.Black,
+    onTertiary = Color.White,
+    onBackground = DarkText,
+    onSurface = DarkText,
+    outline = DarkBorder
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = PurplePrimary,
-    secondary = PurpleDark,
-    tertiary = SuccessGreen,
-    background = BackgroundLight,
-    surface = SurfaceWhite,
-    onPrimary = SurfaceWhite,
-    onSecondary = SurfaceWhite,
-    onTertiary = SurfaceWhite,
-    onBackground = TextDark,
-    onSurface = TextDark
+    primary = Violet,
+    secondary = Cyan,
+    tertiary = Green,
+    background = LightBg,
+    surface = LightS1,
+    surfaceVariant = LightS2,
+    onPrimary = Color.White,
+    onSecondary = Color.Black,
+    onTertiary = Color.White,
+    onBackground = LightText,
+    onSurface = LightText,
+    outline = LightBorder
 )
 
 @Composable
@@ -43,18 +75,32 @@ fun ClipStackTheme(
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
+    val clipStackColors = if (darkTheme) {
+        ClipStackColors(
+            bg = DarkBg, s1 = DarkS1, s2 = DarkS2, s3 = DarkS3,
+            tx = DarkText, mu = DarkMuted, border = DarkBorder, isDark = true
+        )
+    } else {
+        ClipStackColors(
+            bg = LightBg, s1 = LightS1, s2 = LightS2, s3 = LightS3,
+            tx = LightText, mu = LightMuted, border = LightBorder, isDark = false
+        )
+    }
+
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as Activity).window
-            window.statusBarColor = colorScheme.primary.toArgb()
-            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = darkTheme
+            window.statusBarColor = Color.Transparent.toArgb()
+            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !darkTheme
         }
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        content = content
-    )
+    CompositionLocalProvider(LocalClipStackColors provides clipStackColors) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = Typography,
+            content = content
+        )
+    }
 }
