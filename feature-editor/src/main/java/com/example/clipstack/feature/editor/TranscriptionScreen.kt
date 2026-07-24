@@ -225,86 +225,141 @@ private suspend fun extractAudioToWav(context: Context, videoUri: Uri): File? = 
 
         Log.d(TAG, "Raw PCM: $totalMonoSamples mono samples at ${srcRate}Hz")
 
-        // Resample from srcRate to 16kHz and write final WAV
+        // Resample from srcRate to 16kHz with averaging anti-alias filter
         val targetRate = 16000
         val outputFile = File(context.cacheDir, "transcribe_audio.wav")
-        val ratio = srcRate.toDouble() / targetRate
-        val resampledCount = (totalMonoSamples / ratio).toLong()
-        val totalBytes = resampledCount * 2
 
-        val raf = java.io.RandomAccessFile(outputFile, "rw")
-        raf.setLength(0)
-        // Write WAV header
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-        header.put("RIFF".toByteArray())
-        header.putInt((36 + totalBytes).toInt())
-        header.put("WAVE".toByteArray())
-        header.put("fmt ".toByteArray())
-        header.putInt(16)
-        header.putShort(1) // PCM
-        header.putShort(1) // mono
-        header.putInt(targetRate)
-        header.putInt(targetRate * 2)
-        header.putShort(2)
-        header.putShort(16)
-        header.put("data".toByteArray())
-        header.putInt(totalBytes.toInt())
-        raf.write(header.array())
+        if (srcRate == targetRate) {
+            // No resampling needed — just add WAV header
+            val totalBytes = totalMonoSamples * 2
+            val fos2 = FileOutputStream(outputFile)
+            val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+            header.put("RIFF".toByteArray())
+            header.putInt((36 + totalBytes).toInt())
+            header.put("WAVE".toByteArray())
+            header.put("fmt ".toByteArray())
+            header.putInt(16)
+            header.putShort(1)
+            header.putShort(1)
+            header.putInt(targetRate)
+            header.putInt(targetRate * 2)
+            header.putShort(2)
+            header.putShort(16)
+            header.put("data".toByteArray())
+            header.putInt(totalBytes.toInt())
+            fos2.write(header.array())
+            // Copy raw PCM
+            val copyBuf = ByteArray(8192)
+            val rawFis = FileInputStream(rawPcm)
+            var n: Int
+            while (rawFis.read(copyBuf).also { n = it } > 0) {
+                fos2.write(copyBuf, 0, n)
+            }
+            rawFis.close()
+            fos2.close()
+        } else {
+            // Downsample using block-averaging (simple anti-alias)
+            val ratio = srcRate.toDouble() / targetRate
+            val resampledCount = (totalMonoSamples / ratio).toLong()
+            val totalBytes = resampledCount * 2
 
-        // Stream-resample: read source PCM in chunks, interpolate, write
-        val rawIn = java.io.RandomAccessFile(rawPcm, "r")
-        val chunkSamples = 65536
-        val srcChunk = ByteArray(chunkSamples * 2)
-        val srcShorts = ShortArray(chunkSamples)
-        var srcOffset = 0L
-        val outChunkSize = (chunkSamples / ratio).toInt() + 2
-        val outBuf = ByteBuffer.allocate(outChunkSize * 2).order(ByteOrder.LITTLE_ENDIAN)
-        var outSample = 0L
+            val fos2 = FileOutputStream(outputFile)
+            // Write WAV header
+            val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+            header.put("RIFF".toByteArray())
+            header.putInt((36 + totalBytes).toInt())
+            header.put("WAVE".toByteArray())
+            header.put("fmt ".toByteArray())
+            header.putInt(16)
+            header.putShort(1)
+            header.putShort(1)
+            header.putInt(targetRate)
+            header.putInt(targetRate * 2)
+            header.putShort(2)
+            header.putShort(16)
+            header.put("data".toByteArray())
+            header.putInt(totalBytes.toInt())
+            fos2.write(header.array())
 
-        // We need to process in a streaming fashion with lookahead
-        var prevLastSample: Short = 0
-        var chunkStart = 0L // source sample index where current chunk starts
+            // Read source PCM in chunks, average blocks of 'ratio' samples
+            val rawIn = FileInputStream(rawPcm)
+            val readBuf = ByteArray(8192)
+            val writeBuf = ByteBuffer.allocate(8192).order(ByteOrder.LITTLE_ENDIAN)
+            var srcSampleIdx = 0L
+            var outSampleIdx = 0L
+            var accumulator = 0.0
+            var accumCount = 0
+            var leftover = ByteArray(0)
 
-        while (srcOffset < totalMonoSamples * 2) {
-            rawIn.seek(srcOffset)
-            val bytesRead = rawIn.read(srcChunk)
-            if (bytesRead <= 0) break
-            val samplesInChunk = bytesRead / 2
-            val bb = ByteBuffer.wrap(srcChunk, 0, bytesRead).order(ByteOrder.LITTLE_ENDIAN)
-            for (i in 0 until samplesInChunk) {
-                srcShorts[i] = bb.short
+            while (true) {
+                val bytesRead = rawIn.read(readBuf)
+                if (bytesRead <= 0 && leftover.isEmpty()) break
+
+                // Combine leftover byte with new data
+                val combined: ByteArray
+                val combinedLen: Int
+                if (leftover.isNotEmpty()) {
+                    combinedLen = leftover.size + (if (bytesRead > 0) bytesRead else 0)
+                    combined = ByteArray(combinedLen)
+                    leftover.copyInto(combined, 0)
+                    if (bytesRead > 0) readBuf.copyInto(combined, leftover.size, 0, bytesRead)
+                    leftover = ByteArray(0)
+                } else {
+                    combined = readBuf
+                    combinedLen = bytesRead
+                }
+
+                // Handle odd byte
+                val usableBytes = combinedLen - (combinedLen % 2)
+                if (combinedLen % 2 == 1) {
+                    leftover = byteArrayOf(combined[combinedLen - 1])
+                }
+
+                val bb = ByteBuffer.wrap(combined, 0, usableBytes).order(ByteOrder.LITTLE_ENDIAN)
+                val samplesAvailable = usableBytes / 2
+
+                for (i in 0 until samplesAvailable) {
+                    val sample = bb.short.toInt()
+                    accumulator += sample
+                    accumCount++
+                    srcSampleIdx++
+
+                    // Check if we've accumulated enough source samples for one output sample
+                    val nextBoundary = ((outSampleIdx + 1) * ratio).toLong()
+                    if (srcSampleIdx >= nextBoundary && outSampleIdx < resampledCount) {
+                        val avg = (accumulator / accumCount).toInt().coerceIn(-32768, 32767).toShort()
+                        writeBuf.putShort(avg)
+                        outSampleIdx++
+                        accumulator = 0.0
+                        accumCount = 0
+
+                        // Flush write buffer when full
+                        if (writeBuf.position() >= writeBuf.capacity() - 2) {
+                            fos2.write(writeBuf.array(), 0, writeBuf.position())
+                            writeBuf.clear()
+                        }
+                    }
+                }
+
+                if (bytesRead <= 0) break
             }
 
-            outBuf.clear()
-            var written = 0
-            while (outSample < resampledCount) {
-                val srcPos = outSample * ratio
-                val srcIdx = srcPos.toLong()
-                val localIdx = (srcIdx - chunkStart).toInt()
-                if (localIdx >= samplesInChunk - 1) break // need next chunk
-
-                val frac = (srcPos - srcIdx).toFloat()
-                val s0 = if (localIdx >= 0) srcShorts[localIdx] else prevLastSample
-                val s1 = if (localIdx + 1 < samplesInChunk) srcShorts[localIdx + 1] else srcShorts[localIdx]
-                val interpolated = (s0 + (s1 - s0) * frac).toInt().coerceIn(-32768, 32767).toShort()
-                outBuf.putShort(interpolated)
-                written++
-                outSample++
+            // Flush remaining samples
+            if (accumCount > 0 && outSampleIdx < resampledCount) {
+                val avg = (accumulator / accumCount).toInt().coerceIn(-32768, 32767).toShort()
+                writeBuf.putShort(avg)
             }
-            if (written > 0) {
-                raf.write(outBuf.array(), 0, written * 2)
+            if (writeBuf.position() > 0) {
+                fos2.write(writeBuf.array(), 0, writeBuf.position())
             }
 
-            prevLastSample = srcShorts[samplesInChunk - 1]
-            chunkStart += samplesInChunk
-            srcOffset += bytesRead
+            rawIn.close()
+            fos2.close()
         }
 
-        rawIn.close()
-        raf.close()
         rawPcm.delete()
 
-        Log.d(TAG, "WAV written: $resampledCount samples at ${targetRate}Hz, ${outputFile.length()} bytes")
+        Log.d(TAG, "WAV written: ${outputFile.length()} bytes at ${targetRate}Hz")
         outputFile
     } catch (e: Exception) {
         Log.e(TAG, "Audio extraction failed", e)
@@ -316,8 +371,8 @@ enum class TranscriptLanguage(val label: String, val modelDir: String, val model
     AUTO("Auto-detect", "", ""),
     ARABIC("العربية (Arabic)", "vosk-model-ar-mgb2-0.4",
         "https://alphacephei.com/vosk/models/vosk-model-ar-mgb2-0.4.zip"),
-    ENGLISH("English", "vosk-model-small-en-us-0.15",
-        "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"),
+    ENGLISH("English", "vosk-model-en-us-0.22-lgraph",
+        "https://alphacephei.com/vosk/models/vosk-model-en-us-0.22-lgraph.zip"),
     FRENCH("Français", "vosk-model-small-fr-0.22",
         "https://alphacephei.com/vosk/models/vosk-model-small-fr-0.22.zip"),
     SPANISH("Español", "vosk-model-small-es-0.42",
