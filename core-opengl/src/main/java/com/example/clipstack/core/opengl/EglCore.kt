@@ -64,12 +64,30 @@ class EglCore(sharedContext: EGLContext = EGL14.EGL_NO_CONTEXT) {
             throw RuntimeException("Invalid surface: $surface")
         }
 
-        val surfaceAttribs = intArrayOf(EGL14.EGL_NONE)
-        val eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surface, surfaceAttribs, 0)
+        // Try creating with sRGB color space for accurate video colors
+        val srgbAttribs = intArrayOf(
+            EGL_GL_COLORSPACE_KHR, EGL_GL_COLORSPACE_SRGB_KHR,
+            EGL14.EGL_NONE
+        )
+        var eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surface, srgbAttribs, 0)
+        
+        // Fallback without color space if not supported
+        if (eglSurface == EGL14.EGL_NO_SURFACE) {
+            EGL14.eglGetError() // clear error
+            val fallbackAttribs = intArrayOf(EGL14.EGL_NONE)
+            eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surface, fallbackAttribs, 0)
+        }
+
         if (eglSurface == EGL14.EGL_NO_SURFACE) {
             throw RuntimeException("Failed to create window surface")
         }
         return eglSurface
+    }
+
+    companion object {
+        private const val EGL_GL_COLORSPACE_KHR = 0x309D
+        private const val EGL_GL_COLORSPACE_SRGB_KHR = 0x3089
+        private const val EGL_RECORDABLE_ANDROID = 0x3142
     }
 
     /**
