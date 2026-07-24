@@ -16,7 +16,7 @@ class VideoDecoder(
     private val outputSurface: Surface
 ) {
     private var decoder: MediaCodec? = null
-    private val TIMEOUT_US = 10000L
+    private val TIMEOUT_US = 0L
     private var isEos = false
 
     fun start() {

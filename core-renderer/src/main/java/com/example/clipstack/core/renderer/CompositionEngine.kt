@@ -161,8 +161,15 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
 
         calculateMatrices()
 
-        mainRenderer?.render(mainMatrix, _isPlaying)
-        gameplayRenderer?.render(gameplayMatrix, _isPlaying)
+        // Use audio position as the master clock for video sync
+        val targetUs = if (_isPlaying) {
+            (try { audioPlayer?.currentPosition?.toLong() ?: 0L } catch (_: Exception) { 0L }) * 1000L
+        } else {
+            -1L
+        }
+
+        mainRenderer?.render(mainMatrix, targetUs)
+        gameplayRenderer?.render(gameplayMatrix, targetUs)
 
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
@@ -192,6 +199,33 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
                 Matrix.translateM(gameplayMatrix, 0, 0.6f, -0.6f, 0f)
                 Matrix.scaleM(gameplayMatrix, 0, 0.3f, 0.3f, 1f)
             }
+        }
+
+        // Aspect-ratio correction: fit video inside its region without stretching
+        if (width > 0 && height > 0) {
+            val viewAspect = width.toFloat() / height
+            val mainRegionAspect = when (timeline.layout) {
+                LayoutType.TOP_BOTTOM -> viewAspect * 2f      // full width × half height
+                LayoutType.LEFT_RIGHT -> viewAspect / 2f      // half width × full height
+                else -> viewAspect
+            }
+            val gameRegionAspect = mainRegionAspect // same region shape for the 2nd track
+
+            mainRenderer?.let { applyAspectFit(mainMatrix, it.videoWidth, it.videoHeight, mainRegionAspect) }
+            gameplayRenderer?.let { applyAspectFit(gameplayMatrix, it.videoWidth, it.videoHeight, gameRegionAspect) }
+        }
+    }
+
+    /** Scales the model matrix so the video fits inside its region without stretching. */
+    private fun applyAspectFit(matrix: FloatArray, videoW: Int, videoH: Int, regionAspect: Float) {
+        if (videoW <= 0 || videoH <= 0) return
+        val videoAspect = videoW.toFloat() / videoH
+        if (videoAspect > regionAspect) {
+            // Video wider than region → letterbox (shrink height)
+            Matrix.scaleM(matrix, 0, 1f, regionAspect / videoAspect, 1f)
+        } else if (videoAspect < regionAspect) {
+            // Video taller than region → pillarbox (shrink width)
+            Matrix.scaleM(matrix, 0, videoAspect / regionAspect, 1f, 1f)
         }
     }
 

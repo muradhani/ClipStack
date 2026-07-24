@@ -2,8 +2,9 @@ package com.example.clipstack.feature.editor
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -236,29 +237,24 @@ fun EditorScreen(
                 BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
-                        .height(20.dp)
-                        .pointerInput(durationMs) {
-                            detectTapGestures { offset ->
-                                val newProg = (offset.x / size.width).coerceIn(0f, 1f)
-                                progress = newProg
-                                currentTimeMs = (newProg * durationMs).toLong()
+                        .height(40.dp)
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                isSeeking = true
+                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                progress = (down.position.x / w).coerceIn(0f, 1f)
+                                currentTimeMs = (progress * durationMs).toLong()
+
+                                drag(down.id) { change ->
+                                    progress = (change.position.x / w).coerceIn(0f, 1f)
+                                    currentTimeMs = (progress * durationMs).toLong()
+                                    change.consume()
+                                }
+
                                 videoEngine.seekTo(currentTimeMs)
+                                isSeeking = false
                             }
-                        }
-                        .pointerInput(durationMs) {
-                            detectHorizontalDragGestures(
-                                onDragStart = { isSeeking = true },
-                                onDragEnd = {
-                                    videoEngine.seekTo((progress * durationMs).toLong())
-                                    isSeeking = false
-                                },
-                                onHorizontalDrag = { change, _ ->
-                                    val newProg =
-                                        (change.position.x / size.width).coerceIn(0f, 1f)
-                                    progress = newProg
-                                    currentTimeMs = (newProg * durationMs).toLong()
-                                },
-                            )
                         },
                     contentAlignment = Alignment.CenterStart,
                 ) {
