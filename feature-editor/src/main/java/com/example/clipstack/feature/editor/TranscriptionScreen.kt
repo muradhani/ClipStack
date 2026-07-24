@@ -1,7 +1,9 @@
 package com.example.clipstack.feature.editor
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -11,6 +13,8 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -318,6 +322,20 @@ fun TranscriptionScreen(
     val segments = remember { mutableStateListOf<TranscriptSegment>() }
     var editingIndex by remember { mutableStateOf(-1) }
     var editText by remember { mutableStateOf("") }
+    var hasAudioPermission by remember {
+        mutableStateOf(
+            context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasAudioPermission = granted
+        if (!granted) {
+            statusText = "Audio permission required for speech recognition"
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -422,6 +440,11 @@ fun TranscriptionScreen(
                         onClick = {
                             if (videoUri == null) {
                                 statusText = "No video loaded"
+                                return@Button
+                            }
+                            // Request audio permission if not granted
+                            if (!hasAudioPermission) {
+                                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                 return@Button
                             }
                             isProcessing = true
