@@ -2,19 +2,23 @@ package com.example.clipstack.core.export
 
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.util.Log
 import android.view.Surface
 
 /**
- * Manages MediaCodec for hardware-accelerated video encoding.
+ * Manages MediaCodec for video encoding.
+ * When [useHardwareAcceleration] is true (default), picks the platform's preferred
+ * hardware encoder. When false, explicitly selects a software encoder as fallback.
  */
 class VideoEncoder(
     private val width: Int,
     private val height: Int,
-    private val bitRate: Int = 10_000_000, // 10 Mbps
+    private val bitRate: Int = 10_000_000,
     private val frameRate: Int = 60,
-    private val iFrameInterval: Int = 1
+    private val iFrameInterval: Int = 1,
+    private val useHardwareAcceleration: Boolean = true
 ) {
     private var encoder: MediaCodec? = null
     private var inputSurface: Surface? = null
@@ -32,10 +36,40 @@ class VideoEncoder(
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameInterval)
         }
 
-        encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        encoder = if (useHardwareAcceleration) {
+            MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        } else {
+            findSoftwareEncoder()?.let { name ->
+                Log.d(TAG, "Using software encoder: $name")
+                MediaCodec.createByCodecName(name)
+            } ?: run {
+                Log.w(TAG, "No software encoder found, falling back to default")
+                MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            }
+        }
+
         encoder?.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         inputSurface = encoder?.createInputSurface()
         encoder?.start()
+    }
+
+    private fun findSoftwareEncoder(): String? {
+        val codecList = MediaCodecList(MediaCodecList.ALL_CODECS)
+        return codecList.codecInfos.firstOrNull { info ->
+            info.isEncoder &&
+                info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) } &&
+                isSoftwareCodec(info)
+        }?.name
+    }
+
+    private fun isSoftwareCodec(info: MediaCodecInfo): Boolean {
+        return if (android.os.Build.VERSION.SDK_INT >= 29) {
+            !info.isHardwareAccelerated
+        } else {
+            // Heuristic: Google's software codecs have these prefixes
+            val name = info.name.lowercase()
+            name.startsWith("omx.google.") || name.startsWith("c2.android.")
+        }
     }
 
     fun getInputSurface(): Surface {
@@ -87,5 +121,9 @@ class VideoEncoder(
         encoder = null
         inputSurface?.release()
         inputSurface = null
+    }
+
+    companion object {
+        private const val TAG = "VideoEncoder"
     }
 }

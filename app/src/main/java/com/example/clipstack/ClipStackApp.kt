@@ -4,6 +4,7 @@ import android.app.Application
 import com.example.clipstack.core.renderer.CompositionEngine
 import com.example.clipstack.core.renderer.VideoEngine
 import com.example.clipstack.data.ProjectRepository
+import com.example.clipstack.data.SettingsRepository
 import com.example.clipstack.feature.export.ExportViewModel
 import org.koin.android.ext.koin.androidApplication
 import org.koin.android.ext.koin.androidContext
@@ -15,8 +16,9 @@ val appModule = module {
     single<VideoEngine> { CompositionEngine(get()) }
 
     single { ProjectRepository(get()) }
+    single { SettingsRepository(get()) }
 
-    factory { ExportViewModel(androidApplication(), get()) }
+    factory { ExportViewModel(androidApplication(), get(), get()) }
 }
 
 class ClipStackApp : Application() {

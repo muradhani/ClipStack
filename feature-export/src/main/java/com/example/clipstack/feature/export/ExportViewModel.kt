@@ -14,16 +14,19 @@ import androidx.lifecycle.viewModelScope
 import com.example.clipstack.core.export.ExportTask
 import com.example.clipstack.core.renderer.CompositionEngine
 import com.example.clipstack.core.renderer.VideoEngine
+import com.example.clipstack.data.SettingsRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
 
 class ExportViewModel(
     private val application: Application,
-    private val videoEngine: VideoEngine
+    private val videoEngine: VideoEngine,
+    private val settingsRepository: SettingsRepository
 ) : AndroidViewModel(application) {
 
     sealed class ExportState {
@@ -71,21 +74,22 @@ class ExportViewModel(
         }
 
         val bitRate = when (quality) {
-            "Good" -> 5_000_000
-            "Ultra" -> 20_000_000
-            else -> 10_000_000 // "Best"
+            "Good" -> BITRATE_GOOD
+            "Ultra" -> BITRATE_ULTRA
+            else -> BITRATE_BEST
         }
 
         val timeline = engine.getTimeline()
         val (trimStart, trimEnd) = engine.getTrimRange()
 
-        val outputDir = File(application.cacheDir, "exports").apply { mkdirs() }
+        val outputDir = File(application.cacheDir, EXPORT_CACHE_DIR).apply { mkdirs() }
         val outputFile = File(outputDir, "ClipStack_${System.currentTimeMillis()}.mp4")
 
         _state.value = ExportState.Exporting(0f)
 
         exportJob = viewModelScope.launch {
             try {
+                val hwAccel = settingsRepository.isHardwareAcceleration.first()
                 val config = ExportTask.ExportConfig(
                     width = width,
                     height = height,
@@ -96,7 +100,8 @@ class ExportViewModel(
                     layout = timeline.layout,
                     subtitles = timeline.subtitles,
                     trimStartFrac = trimStart,
-                    trimEndFrac = trimEnd
+                    trimEndFrac = trimEnd,
+                    useHardwareAcceleration = hwAccel
                 )
                 val task = ExportTask(application, config, outputFile.absolutePath)
                 task.execute { progress ->
@@ -185,5 +190,9 @@ class ExportViewModel(
 
     companion object {
         private const val TAG = "ExportViewModel"
+        private const val BITRATE_GOOD = 5_000_000
+        private const val BITRATE_BEST = 10_000_000
+        private const val BITRATE_ULTRA = 20_000_000
+        private const val EXPORT_CACHE_DIR = "exports"
     }
 }

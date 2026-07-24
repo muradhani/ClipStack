@@ -5,7 +5,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -26,6 +33,7 @@ import com.example.clipstack.feature.project.MediaPickerScreen
 import com.example.clipstack.feature.settings.SettingsScreen
 import com.example.clipstack.domain.LayoutType
 import com.example.clipstack.data.ProjectRepository
+import com.example.clipstack.data.SettingsRepository
 import org.koin.android.ext.android.inject
 
 import android.Manifest
@@ -34,7 +42,7 @@ import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
-import kotlinx.coroutines.CoroutineScope
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -43,12 +51,17 @@ class MainActivity : ComponentActivity() {
 
     private val videoEngine: VideoEngine by inject()
     private val projectRepository: ProjectRepository by inject()
-    private val scope = CoroutineScope(Dispatchers.IO)
+    private val settingsRepository: SettingsRepository by inject()
     private var currentProjectId: String = UUID.randomUUID().toString()
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { }
+    ) { results ->
+        val denied = results.filterValues { !it }.keys
+        if (denied.isNotEmpty()) {
+            Toast.makeText(this, "Media access denied — video picker may not work", Toast.LENGTH_LONG).show()
+        }
+    }
 
     private var onMusicPicked: ((Uri) -> Unit)? = null
     private val musicPickerLauncher = registerForActivityResult(
@@ -64,7 +77,13 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val systemDark = isSystemInDarkTheme()
+            val savedTheme by settingsRepository.isDarkTheme
+                .collectAsState(initial = null)
             var isDark by remember { mutableStateOf(systemDark) }
+            // Apply persisted theme once loaded
+            LaunchedEffect(savedTheme) {
+                savedTheme?.let { isDark = it }
+            }
 
             ClipStackTheme(darkTheme = isDark) {
                 val navController = rememberNavController()
@@ -74,6 +93,10 @@ class MainActivity : ComponentActivity() {
                 var currentVideoUri by remember { mutableStateOf<Uri?>(null) }
                 // Track output aspect ratio for preview
                 var aspectRatio by remember { mutableStateOf(9f / 16f) }
+                // Loading overlay for project restore
+                var isLoadingProject by remember { mutableStateOf(false) }
+                // Display name of the main video file
+                var videoFileName by remember { mutableStateOf("Project.mp4") }
 
                 NavHost(navController = navController, startDestination = "splash") {
                     composable("splash") {
@@ -104,27 +127,32 @@ class MainActivity : ComponentActivity() {
                             },
                             onOpenProject = { projectId ->
                                 val project = recentProjects.find { it.id == projectId } ?: return@HomeScreen
+                                isLoadingProject = true
                                 currentProjectId = projectId
+                                val engine = videoEngine as? CompositionEngine
                                 // Restore project state into the engine
                                 project.mainVideoUri?.let { uri ->
-                                    currentVideoUri = Uri.parse(uri)
-                                    videoEngine.loadVideo(Uri.parse(uri))
+                                    val parsedUri = Uri.parse(uri)
+                                    currentVideoUri = parsedUri
+                                    videoFileName = resolveFileName(parsedUri)
+                                    videoEngine.loadVideo(parsedUri)
                                 }
                                 project.gameplayVideoUri?.let { uri ->
-                                    (videoEngine as? CompositionEngine)?.addGameplayVideo(Uri.parse(uri))
+                                    engine?.addGameplayVideo(Uri.parse(uri))
                                 }
                                 val layout = try { LayoutType.valueOf(project.layout) } catch (_: Exception) { LayoutType.FULL_SCREEN }
-                                (videoEngine as? CompositionEngine)?.setLayout(layout)
-                                (videoEngine as? CompositionEngine)?.setOutputAspectRatio(project.aspectRatioW, project.aspectRatioH)
+                                engine?.setLayout(layout)
+                                engine?.setOutputAspectRatio(project.aspectRatioW, project.aspectRatioH)
                                 aspectRatio = project.aspectRatioW / project.aspectRatioH
                                 videoEngine.setMainTrimFraction(project.trimStart, project.trimEnd)
                                 project.bgMusicUri?.let { uri ->
-                                    (videoEngine as? CompositionEngine)?.setBackgroundMusic(Uri.parse(uri))
-                                    (videoEngine as? CompositionEngine)?.setBackgroundMusicVolume(project.bgMusicVolume)
+                                    engine?.setBackgroundMusic(Uri.parse(uri))
+                                    engine?.setBackgroundMusicVolume(project.bgMusicVolume)
                                 }
                                 project.subtitles.forEach { text ->
-                                    (videoEngine as? CompositionEngine)?.addSubtitle(text)
+                                    engine?.addSubtitle(text)
                                 }
+                                isLoadingProject = false
                                 navController.navigate("editor") { popUpTo("home") }
                             }
                         )
@@ -138,6 +166,7 @@ class MainActivity : ComponentActivity() {
                                     navController.navigate("layout")
                                 } else {
                                     currentVideoUri = item.uri
+                                    videoFileName = resolveFileName(item.uri)
                                     videoEngine.loadVideo(item.uri)
                                     (videoEngine as? CompositionEngine)?.setLayout(LayoutType.FULL_SCREEN)
                                     navController.navigate("editor") {
@@ -183,6 +212,7 @@ class MainActivity : ComponentActivity() {
                             onAudio = { navController.navigate("audio") },
                             onAspectRatio = { navController.navigate("aspect_ratio") },
                             previewAspectRatio = aspectRatio,
+                            projectTitle = videoFileName,
                         )
                     }
                     composable("transcription") {
@@ -202,7 +232,7 @@ class MainActivity : ComponentActivity() {
                         SubtitleScreen(
                             onBack = { navController.popBackStack() },
                             onSave = { text, style, color, posY ->
-                                (videoEngine as? CompositionEngine)?.addSubtitle(text)
+                                (videoEngine as? CompositionEngine)?.addSubtitle(text, color, posY / 100f)
                                 navController.popBackStack()
                             }
                         )
@@ -231,9 +261,13 @@ class MainActivity : ComponentActivity() {
                     }
                     composable("export") {
                         val exportViewModel: ExportViewModel by inject()
+                        val durationMs = videoEngine.getDurationMs()
+                        val (trimStart, trimEnd) = (videoEngine as? CompositionEngine)?.getTrimRange() ?: (0f to 1f)
+                        val trimmedDurationMs = ((trimEnd - trimStart) * durationMs).toLong()
                         ExportScreen(
                             viewModel = exportViewModel,
                             onBack = { navController.popBackStack() },
+                            videoDurationMs = trimmedDurationMs,
                             onSaveToGallery = {
                                 val saved = exportViewModel.saveToGallery()
                                 Toast.makeText(
@@ -250,10 +284,39 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     composable("settings") {
+                        val hwAccel by settingsRepository.isHardwareAcceleration
+                            .collectAsState(initial = true)
+                        val notifs by settingsRepository.isNotificationsEnabled
+                            .collectAsState(initial = true)
                         SettingsScreen(
                             onBack = { navController.popBackStack() },
                             isDarkTheme = isDark,
-                            onToggleTheme = { isDark = !isDark }
+                            onToggleTheme = {
+                                isDark = !isDark
+                                lifecycleScope.launch(Dispatchers.IO) { settingsRepository.setDarkTheme(isDark) }
+                            },
+                            hardwareAccelerationEnabled = hwAccel,
+                            onHardwareAccelerationChanged = { enabled ->
+                                lifecycleScope.launch(Dispatchers.IO) { settingsRepository.setHardwareAcceleration(enabled) }
+                            },
+                            notificationsEnabled = notifs,
+                            onNotificationsChanged = { enabled ->
+                                lifecycleScope.launch(Dispatchers.IO) { settingsRepository.setNotificationsEnabled(enabled) }
+                            }
+                        )
+                    }
+                }
+
+                // Loading overlay for project restore
+                if (isLoadingProject) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.5f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = com.example.clipstack.common.ui.theme.Violet
                         )
                     }
                 }
@@ -268,6 +331,16 @@ class MainActivity : ComponentActivity() {
             arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
         permissionLauncher.launch(permissions)
+    }
+
+    private fun resolveFileName(uri: Uri): String {
+        return try {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            } ?: uri.lastPathSegment ?: "Project.mp4"
+        } catch (_: Exception) {
+            uri.lastPathSegment ?: "Project.mp4"
+        }
     }
 
     private fun saveCurrentProject() {
@@ -292,7 +365,7 @@ class MainActivity : ComponentActivity() {
             subtitles = timeline.subtitles.map { it.text },
             createdAt = System.currentTimeMillis()
         )
-        scope.launch { projectRepository.saveProject(saved) }
+        lifecycleScope.launch(Dispatchers.IO) { projectRepository.saveProject(saved) }
     }
 
     override fun onDestroy() {

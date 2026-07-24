@@ -140,7 +140,7 @@ fun HomeScreen(
                     ) {
                         Icon(
                             Icons.Default.Add,
-                            contentDescription = null,
+                            contentDescription = "New Project",
                             tint = Color.White,
                             modifier = Modifier.size(30.dp)
                         )
@@ -161,7 +161,7 @@ fun HomeScreen(
                     }
                     Icon(
                         Icons.Default.ChevronRight,
-                        contentDescription = null,
+                        contentDescription = "Start new project",
                         tint = Color.White.copy(alpha = 0.5f),
                         modifier = Modifier.size(20.dp)
                     )
@@ -266,7 +266,7 @@ fun HomeScreen(
                                     ) {
                                         Icon(
                                             Icons.Default.ChevronRight,
-                                            contentDescription = null,
+                                            contentDescription = "Open project",
                                             tint = Violet,
                                             modifier = Modifier.size(18.dp)
                                         )

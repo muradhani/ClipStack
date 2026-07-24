@@ -93,6 +93,7 @@ fun EditorScreen(
     onAudio: () -> Unit = {},
     onAspectRatio: () -> Unit = {},
     previewAspectRatio: Float = 9f / 16f,
+    projectTitle: String = "Project.mp4",
 ) {
     val colors = LocalClipStackColors.current
     val editorBg = if (colors.isDark) Color(0xFF08080E) else Color(0xFFEAEAF4)
@@ -162,7 +163,7 @@ fun EditorScreen(
         }
     }
 
-    // Poll playback position every frame for smooth cursor
+    // Poll playback position (~30fps) for smooth cursor
     LaunchedEffect(Unit) {
         var frameCount = 0
         while (isActive) {
@@ -175,14 +176,12 @@ fun EditorScreen(
                 }
                 isPlaying = videoEngine.isPlaying()
             }
-            // Check track presence less often (every 30 frames)
+            // Check track presence less often (every 30 polls)
             if (++frameCount % 30 == 0) {
                 hasGameplay = videoEngine.hasGameplayVideo()
                 hasSubs = videoEngine.hasSubtitles()
             }
-            // Yield to frame clock — runs once per vsync when Compose recomposes
-            kotlinx.coroutines.yield()
-            delay(8) // ~120fps max poll rate, minimal overhead
+            delay(33) // ~30fps polling — smooth enough for cursor, minimal overhead
         }
     }
 
@@ -216,7 +215,7 @@ fun EditorScreen(
             }
 
             Text(
-                text = "Project.mp4",
+                text = projectTitle,
                 modifier = Modifier.weight(1f),
                 color = colors.tx,
                 fontWeight = FontWeight.SemiBold,
@@ -458,7 +457,7 @@ fun EditorScreen(
                 ) {
                     // Tracks (determine the height)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TimelineTrack("MAIN VIDEO", "Morning Vlog.mp4", Violet,
+                        TimelineTrack("MAIN VIDEO", projectTitle, Violet,
                             startFraction = mainStart, endFraction = mainEnd,
                             durationMs = durationMs,
                             onStartChange = { mainStart = it },
@@ -473,7 +472,7 @@ fun EditorScreen(
                             },
                         )
                         if (hasGameplay) {
-                            TimelineTrack("GAMEPLAY", "Gameplay clip", Green,
+                            TimelineTrack("GAMEPLAY", "Gameplay overlay", Green,
                                 startFraction = gameStart, endFraction = gameEnd,
                                 durationMs = durationMs,
                                 onStartChange = { gameStart = it },
@@ -488,7 +487,7 @@ fun EditorScreen(
                             )
                         }
                         if (hasSubs) {
-                            TimelineTrack("SUBTITLES", "Subscribe!", Amber,
+                            TimelineTrack("SUBTITLES", "Text overlay", Amber,
                                 startFraction = subStart, endFraction = subEnd,
                                 durationMs = durationMs,
                                 onStartChange = { subStart = it },

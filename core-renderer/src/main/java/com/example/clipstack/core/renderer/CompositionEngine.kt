@@ -51,13 +51,14 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     @Volatile private var mainTrimStartFrac = 0f
     @Volatile private var mainTrimEndFrac = 1f
 
-    fun addSubtitle(text: String) {
+    fun addSubtitle(text: String, color: Int = android.graphics.Color.WHITE, positionY: Float = 0.75f) {
         val sub = Subtitle(
             id = UUID.randomUUID().toString(),
             text = text,
             startTimeMs = 0,
             endTimeMs = 100000,
-            positionY = 0.75f
+            color = color,
+            positionY = positionY
         )
         updateTimeline(timeline.copy(subtitles = timeline.subtitles + sub))
     }
