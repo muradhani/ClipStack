@@ -91,9 +91,9 @@ data class TranscriptSegment(
 )
 
 /**
- * Extracts audio from video as mono 16-bit PCM WAV for speech recognition.
- * Streams directly to disk (constant memory). Handles stereo→mono downmix.
- * Keeps the original sample rate — Vosk handles resampling internally.
+ * Extracts audio from video as mono 16-bit 16kHz PCM WAV for speech recognition.
+ * Streams directly to disk (constant memory). Handles stereo→mono downmix
+ * and resamples to 16kHz (required by Vosk small models).
  */
 private suspend fun extractAudioToWav(context: Context, videoUri: Uri): File? = withContext(Dispatchers.IO) {
     try {
@@ -118,25 +118,24 @@ private suspend fun extractAudioToWav(context: Context, videoUri: Uri): File? = 
 
         extractor.selectTrack(audioTrack)
         val mime = audioFormat.getString(MediaFormat.KEY_MIME)!!
-        val sampleRate = audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        val srcRate = audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
         val channels = audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-        Log.d(TAG, "Audio: $mime, ${sampleRate}Hz, ${channels}ch")
+        Log.d(TAG, "Audio: $mime, ${srcRate}Hz, ${channels}ch")
 
         val codec = MediaCodec.createDecoderByType(mime)
         codec.configure(audioFormat, null, null, 0)
         codec.start()
 
-        // Write mono PCM to temp file (skip 44 bytes for WAV header)
-        val outputFile = File(context.cacheDir, "transcribe_audio.wav")
-        val fos = FileOutputStream(outputFile)
-        fos.write(ByteArray(44)) // placeholder header
+        // Decode to raw mono PCM temp file at source rate, then resample
+        val rawPcm = File(context.cacheDir, "transcribe_raw.pcm")
+        val rawOut = FileOutputStream(rawPcm)
         var totalMonoSamples = 0L
 
         val bufferInfo = MediaCodec.BufferInfo()
         var eos = false
         var isPcmFloat = false
 
-        // Check if codec outputs float PCM
+        // Check initial output format
         try {
             val outFmt = codec.outputFormat
             if (outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
@@ -145,7 +144,6 @@ private suspend fun extractAudioToWav(context: Context, videoUri: Uri): File? = 
         } catch (_: Exception) {}
 
         while (!eos) {
-            // Feed input
             val inIdx = codec.dequeueInputBuffer(10000)
             if (inIdx >= 0) {
                 val inBuf = codec.getInputBuffer(inIdx)!!
@@ -158,7 +156,6 @@ private suspend fun extractAudioToWav(context: Context, videoUri: Uri): File? = 
                 }
             }
 
-            // Drain output
             val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10000)
             when {
                 outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
@@ -172,66 +169,72 @@ private suspend fun extractAudioToWav(context: Context, videoUri: Uri): File? = 
                 }
                 outIdx >= 0 -> {
                     if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) eos = true
-                    val outBuf = codec.getOutputBuffer(outIdx)!!
-                    outBuf.order(ByteOrder.LITTLE_ENDIAN)
+                    if (bufferInfo.size > 0) {
+                        val outBuf = codec.getOutputBuffer(outIdx)!!
+                        // Position buffer to where valid data starts
+                        outBuf.position(bufferInfo.offset)
+                        outBuf.limit(bufferInfo.offset + bufferInfo.size)
+                        outBuf.order(ByteOrder.LITTLE_ENDIAN)
 
-                    if (isPcmFloat) {
-                        // Float PCM: each sample is a 4-byte float [-1.0, 1.0]
-                        val floatBuf = outBuf.asFloatBuffer()
-                        val numFloats = bufferInfo.size / 4
-                        val numFrames = numFloats / channels
-                        val writeBuf = ByteBuffer.allocate(numFrames * 2).order(ByteOrder.LITTLE_ENDIAN)
-                        for (f in 0 until numFrames) {
-                            var sum = 0f
-                            for (ch in 0 until channels) {
-                                sum += floatBuf.get(f * channels + ch)
+                        if (isPcmFloat) {
+                            val numFloats = bufferInfo.size / 4
+                            val numFrames = numFloats / channels
+                            val writeBuf = ByteBuffer.allocate(numFrames * 2).order(ByteOrder.LITTLE_ENDIAN)
+                            val floatBuf = outBuf.asFloatBuffer()
+                            for (f in 0 until numFrames) {
+                                var sum = 0f
+                                for (ch in 0 until channels) sum += floatBuf.get()
+                                val mono = sum / channels
+                                writeBuf.putShort((mono * 32767f).toInt().coerceIn(-32768, 32767).toShort())
                             }
-                            val mono = sum / channels
-                            val s = (mono * 32767f).toInt().coerceIn(-32768, 32767).toShort()
-                            writeBuf.putShort(s)
-                        }
-                        fos.write(writeBuf.array())
-                        totalMonoSamples += numFrames
-                    } else {
-                        // 16-bit PCM
-                        val shortBuf = outBuf.asShortBuffer()
-                        val numShorts = bufferInfo.size / 2
-                        val numFrames = numShorts / channels
-                        val writeBuf = ByteBuffer.allocate(numFrames * 2).order(ByteOrder.LITTLE_ENDIAN)
-                        for (f in 0 until numFrames) {
-                            if (channels >= 2) {
-                                var sum = 0
-                                for (ch in 0 until channels) {
-                                    sum += shortBuf.get(f * channels + ch)
+                            rawOut.write(writeBuf.array())
+                            totalMonoSamples += numFrames
+                        } else {
+                            val numShorts = bufferInfo.size / 2
+                            val numFrames = numShorts / channels
+                            val writeBuf = ByteBuffer.allocate(numFrames * 2).order(ByteOrder.LITTLE_ENDIAN)
+                            val shortBuf = outBuf.asShortBuffer()
+                            for (f in 0 until numFrames) {
+                                if (channels >= 2) {
+                                    var sum = 0
+                                    for (ch in 0 until channels) sum += shortBuf.get()
+                                    writeBuf.putShort((sum / channels).toShort())
+                                } else {
+                                    writeBuf.putShort(shortBuf.get())
                                 }
-                                writeBuf.putShort((sum / channels).toShort())
-                            } else {
-                                writeBuf.putShort(shortBuf.get(f))
                             }
+                            rawOut.write(writeBuf.array())
+                            totalMonoSamples += numFrames
                         }
-                        fos.write(writeBuf.array())
-                        totalMonoSamples += numFrames
                     }
                     codec.releaseOutputBuffer(outIdx, false)
                 }
             }
         }
 
-        fos.close()
+        rawOut.close()
         codec.stop()
         codec.release()
         extractor.release()
 
         if (totalMonoSamples == 0L) {
             Log.e(TAG, "No audio samples decoded")
-            outputFile.delete()
+            rawPcm.delete()
             return@withContext null
         }
 
-        // Write proper WAV header at the start of the file
-        val totalBytes = totalMonoSamples * 2
+        Log.d(TAG, "Raw PCM: $totalMonoSamples mono samples at ${srcRate}Hz")
+
+        // Resample from srcRate to 16kHz and write final WAV
+        val targetRate = 16000
+        val outputFile = File(context.cacheDir, "transcribe_audio.wav")
+        val ratio = srcRate.toDouble() / targetRate
+        val resampledCount = (totalMonoSamples / ratio).toLong()
+        val totalBytes = resampledCount * 2
+
         val raf = java.io.RandomAccessFile(outputFile, "rw")
-        raf.seek(0)
+        raf.setLength(0)
+        // Write WAV header
         val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
         header.put("RIFF".toByteArray())
         header.putInt((36 + totalBytes).toInt())
@@ -240,16 +243,68 @@ private suspend fun extractAudioToWav(context: Context, videoUri: Uri): File? = 
         header.putInt(16)
         header.putShort(1) // PCM
         header.putShort(1) // mono
-        header.putInt(sampleRate)
-        header.putInt(sampleRate * 2) // byteRate = sampleRate * 1ch * 2bytes
-        header.putShort(2) // blockAlign = 1ch * 2bytes
-        header.putShort(16) // bitsPerSample
+        header.putInt(targetRate)
+        header.putInt(targetRate * 2)
+        header.putShort(2)
+        header.putShort(16)
         header.put("data".toByteArray())
         header.putInt(totalBytes.toInt())
         raf.write(header.array())
-        raf.close()
 
-        Log.d(TAG, "WAV written: ${totalMonoSamples} mono samples at ${sampleRate}Hz, ${outputFile.length()} bytes")
+        // Stream-resample: read source PCM in chunks, interpolate, write
+        val rawIn = java.io.RandomAccessFile(rawPcm, "r")
+        val chunkSamples = 65536
+        val srcChunk = ByteArray(chunkSamples * 2)
+        val srcShorts = ShortArray(chunkSamples)
+        var srcOffset = 0L
+        val outChunkSize = (chunkSamples / ratio).toInt() + 2
+        val outBuf = ByteBuffer.allocate(outChunkSize * 2).order(ByteOrder.LITTLE_ENDIAN)
+        var outSample = 0L
+
+        // We need to process in a streaming fashion with lookahead
+        var prevLastSample: Short = 0
+        var chunkStart = 0L // source sample index where current chunk starts
+
+        while (srcOffset < totalMonoSamples * 2) {
+            rawIn.seek(srcOffset)
+            val bytesRead = rawIn.read(srcChunk)
+            if (bytesRead <= 0) break
+            val samplesInChunk = bytesRead / 2
+            val bb = ByteBuffer.wrap(srcChunk, 0, bytesRead).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until samplesInChunk) {
+                srcShorts[i] = bb.short
+            }
+
+            outBuf.clear()
+            var written = 0
+            while (outSample < resampledCount) {
+                val srcPos = outSample * ratio
+                val srcIdx = srcPos.toLong()
+                val localIdx = (srcIdx - chunkStart).toInt()
+                if (localIdx >= samplesInChunk - 1) break // need next chunk
+
+                val frac = (srcPos - srcIdx).toFloat()
+                val s0 = if (localIdx >= 0) srcShorts[localIdx] else prevLastSample
+                val s1 = if (localIdx + 1 < samplesInChunk) srcShorts[localIdx + 1] else srcShorts[localIdx]
+                val interpolated = (s0 + (s1 - s0) * frac).toInt().coerceIn(-32768, 32767).toShort()
+                outBuf.putShort(interpolated)
+                written++
+                outSample++
+            }
+            if (written > 0) {
+                raf.write(outBuf.array(), 0, written * 2)
+            }
+
+            prevLastSample = srcShorts[samplesInChunk - 1]
+            chunkStart += samplesInChunk
+            srcOffset += bytesRead
+        }
+
+        rawIn.close()
+        raf.close()
+        rawPcm.delete()
+
+        Log.d(TAG, "WAV written: $resampledCount samples at ${targetRate}Hz, ${outputFile.length()} bytes")
         outputFile
     } catch (e: Exception) {
         Log.e(TAG, "Audio extraction failed", e)
@@ -259,8 +314,8 @@ private suspend fun extractAudioToWav(context: Context, videoUri: Uri): File? = 
 
 enum class TranscriptLanguage(val label: String, val modelDir: String, val modelUrl: String) {
     AUTO("Auto-detect", "", ""),
-    ARABIC("العربية (Arabic)", "vosk-model-small-ar-0.22",
-        "https://alphacephei.com/vosk/models/vosk-model-small-ar-0.22.zip"),
+    ARABIC("العربية (Arabic)", "vosk-model-ar-mgb2-0.4",
+        "https://alphacephei.com/vosk/models/vosk-model-ar-mgb2-0.4.zip"),
     ENGLISH("English", "vosk-model-small-en-us-0.15",
         "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"),
     FRENCH("Français", "vosk-model-small-fr-0.22",
@@ -350,7 +405,7 @@ private suspend fun ensureVoskModel(
         val url = URL(language.modelUrl)
         val conn = url.openConnection()
         conn.connectTimeout = 15000
-        conn.readTimeout = 30000
+        conn.readTimeout = 60000
         val totalSize = conn.contentLength.toLong()
         val input = BufferedInputStream(conn.getInputStream())
         val zipFile = File(context.cacheDir, "vosk-model.zip")
