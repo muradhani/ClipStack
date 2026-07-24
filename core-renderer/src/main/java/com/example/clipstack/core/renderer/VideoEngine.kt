@@ -16,6 +16,7 @@ interface VideoEngine {
 
     // Playback control
     fun play() {}
+    fun playFrom(positionMs: Long) {}
     fun pause() {}
     fun seekTo(positionMs: Long) {}
     fun isPlaying(): Boolean = false
