@@ -19,6 +19,12 @@ class VideoDecoder(
     private val TIMEOUT_US = 0L
     private var isEos = false
 
+    /** Actual output dimensions (updated when output format changes). */
+    var outputWidth = 0
+        private set
+    var outputHeight = 0
+        private set
+
     fun start() {
         val format = extractor.videoFormat ?: throw IllegalStateException("No video track found")
         val mime = format.getString(MediaFormat.KEY_MIME) ?: throw IllegalStateException("No mime type")
@@ -58,7 +64,10 @@ class VideoDecoder(
         
         when (outputIndex) {
             MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                Log.d("VideoDecoder", "Output format changed: ${decoder.outputFormat}")
+                val fmt = decoder.outputFormat
+                outputWidth = try { fmt.getInteger(MediaFormat.KEY_WIDTH) } catch (_: Exception) { 0 }
+                outputHeight = try { fmt.getInteger(MediaFormat.KEY_HEIGHT) } catch (_: Exception) { 0 }
+                Log.d("VideoDecoder", "Output format changed: $fmt")
             }
             MediaCodec.INFO_TRY_AGAIN_LATER -> {
                 return -1L

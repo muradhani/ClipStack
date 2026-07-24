@@ -38,6 +38,10 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     private val mainMatrix = FloatArray(16)
     private val gameplayMatrix = FloatArray(16)
 
+    // Trim range as fractions [0..1] of the audio duration
+    @Volatile private var mainTrimStartFrac = 0f
+    @Volatile private var mainTrimEndFrac = 1f
+
     fun addSubtitle(text: String) {
         val sub = Subtitle(
             id = UUID.randomUUID().toString(),
@@ -66,6 +70,20 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     // ─── Playback Control ─────────────────────────────────────────
 
     override fun play() {
+        val dur = getDurationMs()
+        if (dur > 0) {
+            val pos = getCurrentPositionMs()
+            val trimStartMs = (mainTrimStartFrac * dur).toLong()
+            val trimEndMs = (mainTrimEndFrac * dur).toLong()
+            if (pos < trimStartMs || pos >= trimEndMs - 100) {
+                try { audioPlayer?.seekTo(trimStartMs.toInt()) } catch (_: Exception) {}
+                runOnGLThread {
+                    val posUs = trimStartMs * 1000
+                    mainRenderer?.seekTo(posUs)
+                    gameplayRenderer?.seekTo(posUs)
+                }
+            }
+        }
         _isPlaying = true
         try { audioPlayer?.start() } catch (e: Exception) { Log.w(TAG, "Audio start failed", e) }
     }
@@ -94,6 +112,14 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         val d = audioPlayer?.duration?.toLong() ?: 0L
         if (d < 0) 0L else d
     } catch (e: Exception) { 0L }
+
+    override fun setMainTrimFraction(start: Float, end: Float) {
+        mainTrimStartFrac = start.coerceIn(0f, 1f)
+        mainTrimEndFrac = end.coerceIn(0f, 1f).coerceAtLeast(mainTrimStartFrac + 0.01f)
+    }
+
+    override fun hasGameplayVideo(): Boolean = timeline.gameplayVideo != null
+    override fun hasSubtitles(): Boolean = timeline.subtitles.isNotEmpty()
 
     // ─── Audio ───────────────────────────────────────────────────
 
@@ -161,9 +187,23 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
 
         calculateMatrices()
 
+        val audioPositionMs = try { audioPlayer?.currentPosition?.toLong() ?: 0L } catch (_: Exception) { 0L }
+
+        // Auto-stop at trim end
+        if (_isPlaying) {
+            val dur = try { audioPlayer?.duration?.toLong() ?: 0L } catch (_: Exception) { 0L }
+            if (dur > 0) {
+                val trimEndMs = (mainTrimEndFrac * dur).toLong()
+                if (audioPositionMs >= trimEndMs) {
+                    _isPlaying = false
+                    try { audioPlayer?.pause() } catch (_: Exception) {}
+                }
+            }
+        }
+
         // Use audio position as the master clock for video sync
         val targetUs = if (_isPlaying) {
-            (try { audioPlayer?.currentPosition?.toLong() ?: 0L } catch (_: Exception) { 0L }) * 1000L
+            audioPositionMs * 1000L
         } else {
             -1L
         }
@@ -209,7 +249,12 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
                 LayoutType.LEFT_RIGHT -> viewAspect / 2f      // half width × full height
                 else -> viewAspect
             }
-            val gameRegionAspect = mainRegionAspect // same region shape for the 2nd track
+            val gameRegionAspect = when (timeline.layout) {
+                LayoutType.TOP_BOTTOM -> viewAspect * 2f
+                LayoutType.LEFT_RIGHT -> viewAspect / 2f
+                LayoutType.PICTURE_IN_PICTURE -> viewAspect   // PIP is scaled uniformly
+                else -> viewAspect
+            }
 
             mainRenderer?.let { applyAspectFit(mainMatrix, it.videoWidth, it.videoHeight, mainRegionAspect) }
             gameplayRenderer?.let { applyAspectFit(gameplayMatrix, it.videoWidth, it.videoHeight, gameRegionAspect) }

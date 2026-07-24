@@ -27,6 +27,7 @@ class ClipRenderer(
         private set
     var videoHeight = 0
         private set
+    private var rotation = 0
 
     private var lastDecodedPtsUs = -1L
     private var initialFrameDecoded = false
@@ -45,7 +46,7 @@ class ClipRenderer(
         val format = extractor.videoFormat
         val w = format?.getInteger(MediaFormat.KEY_WIDTH) ?: 0
         val h = format?.getInteger(MediaFormat.KEY_HEIGHT) ?: 0
-        val rotation = try {
+        rotation = try {
             if (format?.containsKey(MediaFormat.KEY_ROTATION) == true)
                 format.getInteger(MediaFormat.KEY_ROTATION) else 0
         } catch (_: Exception) { 0 }
@@ -77,6 +78,19 @@ class ClipRenderer(
             if (pts >= 0) {
                 lastDecodedPtsUs = pts
                 initialFrameDecoded = true
+            }
+            // Refine dimensions from the codec output format (more reliable than extractor)
+            decoder?.let { d ->
+                if (d.outputWidth > 0 && d.outputHeight > 0) {
+                    val ow = d.outputWidth
+                    val oh = d.outputHeight
+                    // Apply rotation swap to output dims too
+                    if (rotation == 90 || rotation == 270) {
+                        videoWidth = oh; videoHeight = ow
+                    } else {
+                        videoWidth = ow; videoHeight = oh
+                    }
+                }
             }
         } else if (targetTimeUs >= 0 && lastDecodedPtsUs < targetTimeUs) {
             // Decode up to 3 frames per render to catch up, then stop

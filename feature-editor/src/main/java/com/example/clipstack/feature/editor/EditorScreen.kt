@@ -96,9 +96,13 @@ fun EditorScreen(
     var mainStart by remember { mutableFloatStateOf(0.00f) }
     var mainEnd by remember { mutableFloatStateOf(1.00f) }
     var gameStart by remember { mutableFloatStateOf(0.00f) }
-    var gameEnd by remember { mutableFloatStateOf(0.70f) }
-    var subStart by remember { mutableFloatStateOf(0.20f) }
-    var subEnd by remember { mutableFloatStateOf(0.75f) }
+    var gameEnd by remember { mutableFloatStateOf(1.00f) }
+    var subStart by remember { mutableFloatStateOf(0.00f) }
+    var subEnd by remember { mutableFloatStateOf(1.00f) }
+
+    // Track existence (polled from engine)
+    var hasGameplay by remember { mutableStateOf(false) }
+    var hasSubs by remember { mutableStateOf(false) }
 
     // Stop audio & reset when leaving the editor screen
     DisposableEffect(videoEngine) {
@@ -121,6 +125,8 @@ fun EditorScreen(
             }
             // Sync playing state
             isPlaying = videoEngine.isPlaying()
+            hasGameplay = videoEngine.hasGameplayVideo()
+            hasSubs = videoEngine.hasSubtitles()
             delay(200)
         }
     }
@@ -391,24 +397,29 @@ fun EditorScreen(
                             startFraction = mainStart, endFraction = mainEnd,
                             onStartChange = { mainStart = it },
                             onEndChange = { mainEnd = it },
-                            onDragEnd = { start, _ ->
+                            onDragEnd = { start, end ->
+                                videoEngine.setMainTrimFraction(start, end)
                                 videoEngine.seekTo((start * durationMs).toLong())
                             },
                         )
-                        TimelineTrack("GAMEPLAY", "Gameplay clip", Green,
-                            startFraction = gameStart, endFraction = gameEnd,
-                            onStartChange = { gameStart = it },
-                            onEndChange = { gameEnd = it },
-                            onDragEnd = { start, _ ->
-                                videoEngine.seekTo((start * durationMs).toLong())
-                            },
-                        )
-                        TimelineTrack("SUBTITLES", "Subscribe!", Amber,
-                            startFraction = subStart, endFraction = subEnd,
-                            onStartChange = { subStart = it },
-                            onEndChange = { subEnd = it },
-                            onDragEnd = { _, _ -> },
-                        )
+                        if (hasGameplay) {
+                            TimelineTrack("GAMEPLAY", "Gameplay clip", Green,
+                                startFraction = gameStart, endFraction = gameEnd,
+                                onStartChange = { gameStart = it },
+                                onEndChange = { gameEnd = it },
+                                onDragEnd = { start, _ ->
+                                    videoEngine.seekTo((start * durationMs).toLong())
+                                },
+                            )
+                        }
+                        if (hasSubs) {
+                            TimelineTrack("SUBTITLES", "Subscribe!", Amber,
+                                startFraction = subStart, endFraction = subEnd,
+                                onStartChange = { subStart = it },
+                                onEndChange = { subEnd = it },
+                                onDragEnd = { _, _ -> },
+                            )
+                        }
                     }
 
                     // Playhead overlay — matchParentSize so it doesn't expand the Box

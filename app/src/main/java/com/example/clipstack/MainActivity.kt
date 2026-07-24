@@ -20,6 +20,7 @@ import com.example.clipstack.feature.home.SplashScreen
 import com.example.clipstack.feature.project.LayoutSelectionScreen
 import com.example.clipstack.feature.project.MediaPickerScreen
 import com.example.clipstack.feature.settings.SettingsScreen
+import com.example.clipstack.domain.LayoutType
 import org.koin.android.ext.android.inject
 
 import android.Manifest
@@ -45,6 +46,8 @@ class MainActivity : ComponentActivity() {
 
             ClipStackTheme(darkTheme = isDark) {
                 val navController = rememberNavController()
+                // Tracks whether the picker is being opened for a gameplay video
+                var isPickingGameplay by remember { mutableStateOf(false) }
 
                 NavHost(navController = navController, startDestination = "splash") {
                     composable("splash") {
@@ -58,15 +61,27 @@ class MainActivity : ComponentActivity() {
                     }
                     composable("home") {
                         HomeScreen(
-                            onNewProject = { navController.navigate("picker") },
+                            onNewProject = {
+                                isPickingGameplay = false
+                                navController.navigate("picker")
+                            },
                             onOpenSettings = { navController.navigate("settings") }
                         )
                     }
                     composable("picker") {
                         MediaPickerScreen(
                             onMediaSelected = { item ->
-                                videoEngine.loadVideo(item.uri)
-                                navController.navigate("layout")
+                                if (isPickingGameplay) {
+                                    (videoEngine as? CompositionEngine)?.addGameplayVideo(item.uri)
+                                    isPickingGameplay = false
+                                    navController.navigate("layout")
+                                } else {
+                                    videoEngine.loadVideo(item.uri)
+                                    (videoEngine as? CompositionEngine)?.setLayout(LayoutType.FULL_SCREEN)
+                                    navController.navigate("editor") {
+                                        popUpTo("home")
+                                    }
+                                }
                             },
                             onBack = { navController.popBackStack() }
                         )
@@ -75,8 +90,12 @@ class MainActivity : ComponentActivity() {
                         LayoutSelectionScreen(
                             onLayoutSelected = { layout ->
                                 (videoEngine as? CompositionEngine)?.setLayout(layout)
-                                navController.navigate("editor") {
-                                    popUpTo("home")
+                                // Pop back to editor if it's already on the stack
+                                val popped = navController.popBackStack("editor", inclusive = false)
+                                if (!popped) {
+                                    navController.navigate("editor") {
+                                        popUpTo("home")
+                                    }
                                 }
                             },
                             onBack = { navController.popBackStack() }
@@ -88,7 +107,10 @@ class MainActivity : ComponentActivity() {
                             onBack = { navController.popBackStack() },
                             onExport = { navController.navigate("export") },
                             onLayout = { navController.navigate("layout") },
-                            onGameplay = { navController.navigate("picker") },
+                            onGameplay = {
+                                isPickingGameplay = true
+                                navController.navigate("picker")
+                            },
                             onSubtitles = { navController.navigate("subtitles") }
                         )
                     }
