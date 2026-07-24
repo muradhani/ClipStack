@@ -84,15 +84,19 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
                 // playback begins from the correct position, not from 0.
                 audioPlayer?.setOnSeekCompleteListener { mp ->
                     mp.setOnSeekCompleteListener(null)
+                    // NOW audio is at the correct position — switch to live
+                    lastSeekMs = -1
                     if (_isPlaying) {
                         try { mp.start() } catch (_: Exception) {}
                     }
                 }
                 audioPlayer?.seekTo(startPos.toInt())
             } catch (_: Exception) {
+                lastSeekMs = -1
                 try { audioPlayer?.start() } catch (_: Exception) {}
             }
         } else {
+            lastSeekMs = -1
             _isPlaying = true
             try { audioPlayer?.start() } catch (e: Exception) { Log.w(TAG, "Audio start failed", e) }
         }
@@ -121,23 +125,13 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     override fun isPlaying(): Boolean = _isPlaying
 
     override fun getCurrentPositionMs(): Long {
+        // While a seek is pending (lastSeekMs >= 0), always return it.
+        // lastSeekMs is cleared ONLY by the OnSeekCompleteListener in play(),
+        // which is the single place we know the audio player has actually
+        // reached the target position.  Never clear it from the GL thread —
+        // audioPlayer.currentPosition is unreliable until the seek completes.
         val seekPos = lastSeekMs
-        if (seekPos >= 0) {
-            if (_isPlaying) {
-                // Once audio has advanced past the seek target the seek is
-                // definitely complete — switch to live audio position.
-                // Using strictly-greater avoids a false positive when the old
-                // audio position happens to be ahead of a backward seek target.
-                val audioPos = try {
-                    audioPlayer?.currentPosition?.toLong() ?: 0L
-                } catch (_: Exception) { 0L }
-                if (audioPos > seekPos) {
-                    lastSeekMs = -1
-                    return audioPos
-                }
-            }
-            return seekPos
-        }
+        if (seekPos >= 0) return seekPos
         return try {
             audioPlayer?.currentPosition?.toLong() ?: 0L
         } catch (e: Exception) { 0L }
