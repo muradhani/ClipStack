@@ -325,13 +325,21 @@ fun EditorScreen(
                                 currentTimeMs = (progress * durationMs).toLong()
                                 videoEngine.seekTo(currentTimeMs)
 
+                                var lastSeekTime = System.currentTimeMillis()
                                 drag(down.id) { change ->
                                     progress = (change.position.x / w).coerceIn(0f, 1f)
                                     currentTimeMs = (progress * durationMs).toLong()
-                                    videoEngine.seekTo(currentTimeMs)
+                                    // Throttle seeks to ~30fps to let decoder produce frames
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastSeekTime >= 33) {
+                                        videoEngine.seekTo(currentTimeMs)
+                                        lastSeekTime = now
+                                    }
                                     change.consume()
                                 }
 
+                                // Final seek to exact release position
+                                videoEngine.seekTo(currentTimeMs)
                                 isSeeking = false
                             }
                         },
