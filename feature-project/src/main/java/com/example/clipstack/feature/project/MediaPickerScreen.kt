@@ -1,6 +1,11 @@
 package com.example.clipstack.feature.project
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -11,7 +16,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,8 +29,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import coil.decode.VideoFrameDecoder
 import coil.request.ImageRequest
@@ -32,6 +41,12 @@ import com.example.clipstack.common.ui.components.Pill
 import com.example.clipstack.common.ui.theme.*
 import com.example.clipstack.core.media.LocalMediaRepository
 import com.example.clipstack.domain.MediaItem
+
+private fun requiredPermission(): String =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+        Manifest.permission.READ_MEDIA_VIDEO
+    else
+        Manifest.permission.READ_EXTERNAL_STORAGE
 
 @Composable
 fun MediaPickerScreen(
@@ -42,11 +57,36 @@ fun MediaPickerScreen(
     val context = LocalContext.current
     val repository = remember { LocalMediaRepository(context) }
     var videos by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
-    var selectedId by remember { mutableStateOf<Uri?>(null) }
+    var selectedUri by remember { mutableStateOf<Uri?>(null) }
     var tab by remember { mutableStateOf("gallery") }
+    var hasPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, requiredPermission()) ==
+                    PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var isLoading by remember { mutableStateOf(false) }
 
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasPermission = granted
+    }
+
+    // Load videos when permission is available
+    LaunchedEffect(hasPermission) {
+        if (hasPermission) {
+            isLoading = true
+            videos = repository.getVideos()
+            isLoading = false
+        }
+    }
+
+    // Request permission on first compose
     LaunchedEffect(Unit) {
-        videos = repository.getVideos()
+        if (!hasPermission) {
+            permissionLauncher.launch(requiredPermission())
+        }
     }
 
     Column(
@@ -67,29 +107,137 @@ fun MediaPickerScreen(
         }
 
         if (tab == "gallery") {
-            // Video Grid
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 20.dp),
-                contentPadding = PaddingValues(vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                items(videos) { video ->
-                    VideoThumbnailCard(
-                        video = video,
-                        isSelected = selectedId == video.uri,
-                        onClick = { selectedId = video.uri },
-                        colors = colors
-                    )
+            when {
+                !hasPermission -> {
+                    // Permission denied state
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(80.dp)
+                                .clip(CircleShape)
+                                .background(colors.s2),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.VideoLibrary,
+                                contentDescription = null,
+                                tint = Violet,
+                                modifier = Modifier.size(36.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(20.dp))
+                        Text(
+                            text = "Storage Permission Required",
+                            color = colors.tx,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "ClipStack needs access to your videos\nto display them here",
+                            color = colors.mu,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(24.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Violet)
+                                .clickable { permissionLauncher.launch(requiredPermission()) }
+                                .padding(horizontal = 32.dp, vertical = 12.dp)
+                        ) {
+                            Text(
+                                text = "Grant Permission",
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp
+                            )
+                        }
+                    }
+                }
+
+                isLoading -> {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = Violet)
+                    }
+                }
+
+                videos.isEmpty() -> {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(80.dp)
+                                .clip(CircleShape)
+                                .background(colors.s2),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Movie,
+                                contentDescription = null,
+                                tint = colors.mu,
+                                modifier = Modifier.size(36.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(20.dp))
+                        Text(
+                            text = "No Videos Found",
+                            color = colors.tx,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Record or download a video to get started",
+                            color = colors.mu,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+
+                else -> {
+                    // Video Grid
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(3),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 20.dp),
+                        contentPadding = PaddingValues(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(videos, key = { it.uri.toString() }) { video ->
+                            VideoThumbnailCard(
+                                video = video,
+                                isSelected = selectedUri == video.uri,
+                                onClick = { selectedUri = video.uri },
+                                colors = colors
+                            )
+                        }
+                    }
                 }
             }
 
             // Bottom Button
             Box(modifier = Modifier.padding(20.dp)) {
-                val selected = videos.find { it.uri == selectedId }
+                val selected = videos.find { it.uri == selectedUri }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -99,12 +247,25 @@ fun MediaPickerScreen(
                         .clickable { selected?.let { onMediaSelected(it) } },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = if (selected != null) "Import & Edit" else "Select a Video",
-                        color = if (selected != null) Color.White else colors.mu,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (selected != null) {
+                            Icon(
+                                Icons.Default.Movie,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Text(
+                            text = if (selected != null) "Import & Edit" else "Select a Video",
+                            color = if (selected != null) Color.White else colors.mu,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp
+                        )
+                    }
                 }
             }
         } else {
@@ -182,7 +343,7 @@ private fun VideoThumbnailCard(
                 .decoderFactory(VideoFrameDecoder.Factory())
                 .crossfade(true)
                 .build(),
-            contentDescription = null,
+            contentDescription = video.name,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )
