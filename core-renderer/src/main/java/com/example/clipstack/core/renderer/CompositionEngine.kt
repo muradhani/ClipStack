@@ -112,7 +112,10 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     override fun seekTo(positionMs: Long) {
         lastSeekMs = positionMs
         pendingSeekUs = positionMs * 1000L
-        try { audioPlayer?.seekTo(positionMs.toInt()) } catch (e: Exception) { Log.w(TAG, "Audio seek failed", e) }
+        // Audio player is NOT seeked here — only the video decoder (via
+        // pendingSeekUs consumed in onDrawFrame).  Seeking the audio player
+        // during every rapid drag event puts it in an unreliable state where
+        // currentPosition returns 0.  Audio is seeked lazily in play().
     }
 
     override fun isPlaying(): Boolean = _isPlaying
@@ -121,16 +124,18 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         val seekPos = lastSeekMs
         if (seekPos >= 0) {
             if (_isPlaying) {
-                // Once audio has caught up to the seek target, use live position
+                // Once audio has advanced past the seek target the seek is
+                // definitely complete — switch to live audio position.
+                // Using strictly-greater avoids a false positive when the old
+                // audio position happens to be ahead of a backward seek target.
                 val audioPos = try {
                     audioPlayer?.currentPosition?.toLong() ?: 0L
                 } catch (_: Exception) { 0L }
-                if (audioPos >= seekPos) {
+                if (audioPos > seekPos) {
                     lastSeekMs = -1
                     return audioPos
                 }
             }
-            // Not playing or audio hasn't caught up — return the seek target
             return seekPos
         }
         return try {
