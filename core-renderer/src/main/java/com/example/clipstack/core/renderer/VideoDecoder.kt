@@ -143,11 +143,19 @@ class VideoDecoder(
 
     fun seekTo(positionUs: Long) {
         synchronized(codecLock) {
+            // For small forward seeks while actively decoding, just advance the
+            // target instead of flushing — avoids the expensive codec flush that
+            // causes the preview to freeze during rapid scrubbing.
+            if (!isEos && lastPtsUs >= 0 && positionUs > lastPtsUs
+                && positionUs - lastPtsUs < 3_000_000L) {
+                targetTimeUs = positionUs
+                return
+            }
+            // Full seek for backward, large jumps, EOS, or no frame decoded yet
             isEos = false
             lastPtsUs = -1L
             extractor.seekTo(positionUs, android.media.MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             decoder?.flush()
-            // Set target so decode thread immediately starts decoding after flush
             targetTimeUs = positionUs
         }
     }
