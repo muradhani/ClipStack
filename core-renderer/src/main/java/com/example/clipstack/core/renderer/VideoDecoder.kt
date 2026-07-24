@@ -2,21 +2,18 @@ package com.example.clipstack.core.renderer
 
 import android.media.MediaCodec
 import android.media.MediaFormat
-import android.os.Handler
-import android.os.HandlerThread
-import android.util.Log
 import android.view.Surface
 import com.example.clipstack.core.media.VideoExtractor
 
 /**
  * Manages MediaCodec to decode video frames into a provided Surface.
+ * Decoding runs on a dedicated background thread to avoid blocking the GL thread.
  */
 class VideoDecoder(
     private val extractor: VideoExtractor,
     private val outputSurface: Surface
 ) {
     private var decoder: MediaCodec? = null
-    private val TIMEOUT_US = 10000L // 10ms - gives codec time to produce frames
     private var isEos = false
 
     /** Actual output dimensions (updated when output format changes). */
@@ -25,6 +22,18 @@ class VideoDecoder(
     var outputHeight = 0
         private set
 
+    @Volatile
+    var lastPtsUs = -1L
+        private set
+
+    @Volatile
+    private var targetTimeUs = -1L
+
+    @Volatile
+    private var running = false
+
+    private var decodeThread: Thread? = null
+
     fun start() {
         val format = extractor.videoFormat ?: throw IllegalStateException("No video track found")
         val mime = format.getString(MediaFormat.KEY_MIME) ?: throw IllegalStateException("No mime type")
@@ -32,23 +41,59 @@ class VideoDecoder(
         decoder = MediaCodec.createDecoderByType(mime)
         decoder?.configure(format, outputSurface, null, 0)
         decoder?.start()
+        running = true
+        startDecodeLoop()
     }
 
     /**
-     * Decodes one frame. Returns the presentation timestamp in microseconds if a frame was rendered, 
-     * -1 if no frame was available, or -2 if EOS reached.
+     * Sets the target playback time. The decode thread will continuously decode
+     * frames until caught up to this target.
+     * Set to -1 to pause decoding after the current frame.
      */
-    fun decodeFrame(): Long {
-        if (isEos) return -2L
+    fun setTargetTime(timeUs: Long) {
+        targetTimeUs = timeUs
+    }
 
+    private fun startDecodeLoop() {
+        decodeThread = Thread({
+            // Decode the first frame immediately (for preview)
+            decodeOneFrame()
+
+            while (running) {
+                val target = targetTimeUs
+                if (target >= 0 && lastPtsUs < target) {
+                    // Playing - decode frames to catch up
+                    val pts = decodeOneFrame()
+                    if (pts == -2L) {
+                        // EOS - wait a bit
+                        Thread.sleep(16)
+                    } else if (pts < 0) {
+                        // No frame ready yet - brief yield
+                        Thread.sleep(1)
+                    }
+                } else {
+                    // Paused or caught up - sleep to save CPU
+                    Thread.sleep(5)
+                }
+            }
+        }, "VideoDecodeThread").apply {
+            priority = Thread.MAX_PRIORITY - 1
+            start()
+        }
+    }
+
+    /**
+     * Decodes one frame. Returns PTS in µs, -1 if no frame available, -2 if EOS.
+     */
+    private fun decodeOneFrame(): Long {
+        if (isEos) return -2L
         val decoder = decoder ?: return -1L
-        
-        // Input loop
-        val inputIndex = decoder.dequeueInputBuffer(TIMEOUT_US)
+
+        // Feed input (non-blocking)
+        val inputIndex = decoder.dequeueInputBuffer(0)
         if (inputIndex >= 0) {
             val inputBuffer = decoder.getInputBuffer(inputIndex)!!
             val sampleSize = extractor.readSampleData(inputBuffer, 0)
-            
             if (sampleSize < 0) {
                 decoder.queueInputBuffer(inputIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                 isEos = true
@@ -58,42 +103,44 @@ class VideoDecoder(
             }
         }
 
-        // Output loop
+        // Get output (brief wait for frame)
         val info = MediaCodec.BufferInfo()
-        val outputIndex = decoder.dequeueOutputBuffer(info, TIMEOUT_US)
-        
+        val outputIndex = decoder.dequeueOutputBuffer(info, 8000) // 8ms max wait
+
         when (outputIndex) {
             MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                 val fmt = decoder.outputFormat
                 outputWidth = try { fmt.getInteger(MediaFormat.KEY_WIDTH) } catch (_: Exception) { 0 }
                 outputHeight = try { fmt.getInteger(MediaFormat.KEY_HEIGHT) } catch (_: Exception) { 0 }
-                Log.d("VideoDecoder", "Output format changed: $fmt")
             }
-            MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                return -1L
-            }
+            MediaCodec.INFO_TRY_AGAIN_LATER -> return -1L
             else -> {
                 if (outputIndex >= 0) {
                     val isEosFrame = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                     if (isEosFrame) isEos = true
-
                     val doRender = info.size != 0
                     decoder.releaseOutputBuffer(outputIndex, doRender)
-                    return if (doRender) info.presentationTimeUs else -1L
+                    if (doRender) {
+                        lastPtsUs = info.presentationTimeUs
+                        return info.presentationTimeUs
+                    }
                 }
             }
         }
-        
         return -1L
     }
 
     fun seekTo(positionUs: Long) {
         isEos = false
+        lastPtsUs = -1L
         extractor.seekTo(positionUs, android.media.MediaExtractor.SEEK_TO_CLOSEST_SYNC)
         decoder?.flush()
     }
 
     fun release() {
+        running = false
+        decodeThread?.join(500)
+        decodeThread = null
         decoder?.stop()
         decoder?.release()
         decoder = null
