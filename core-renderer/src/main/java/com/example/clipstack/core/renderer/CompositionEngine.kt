@@ -89,6 +89,10 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
 
             lastSeekMs = startPos
             _isPlaying = true
+
+            // Seek video decoder so it flushes EOS state and can produce frames
+            pendingSeekUs = startPos * 1000L
+
             try {
                 audioPlayer?.setOnSeekCompleteListener { mp ->
                     mp.setOnSeekCompleteListener(null)
@@ -107,6 +111,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         } else {
             lastSeekMs = -1
             _isPlaying = true
+            pendingSeekUs = 0L
             try { audioPlayer?.start() } catch (e: Exception) { Log.w(TAG, "Audio start failed", e) }
             try { bgMusicPlayer?.start() } catch (_: Exception) {}
         }

@@ -106,27 +106,23 @@ fun ExportScreen(
     // Reset ViewModel state when leaving the screen
     DisposableEffect(Unit) { onDispose { viewModel.reset() } }
 
-    val qualityPresets = remember {
+    val qualityPresets = remember(resolution, fps, videoDurationMs) {
         listOf(
-            QualityPreset("Good", "Good", "Balanced quality for quick exports", "84 MB", Icons.Default.HighQuality),
-            QualityPreset("Best", "Best", "Sharper details with smooth playback", "128 MB", Icons.Default.AutoAwesome),
-            QualityPreset("Ultra", "Ultra", "Maximum bitrate for final delivery", "196 MB", Icons.Default.Bolt)
+            QualityPreset("Good", "Good", "Balanced quality for quick exports",
+                ExportViewModel.formatFileSize(ExportViewModel.estimateFileSize("Good", resolution, fps, videoDurationMs)),
+                Icons.Default.HighQuality),
+            QualityPreset("Best", "Best", "Sharper details with smooth playback",
+                ExportViewModel.formatFileSize(ExportViewModel.estimateFileSize("Best", resolution, fps, videoDurationMs)),
+                Icons.Default.AutoAwesome),
+            QualityPreset("Ultra", "Ultra", "Maximum bitrate for final delivery",
+                ExportViewModel.formatFileSize(ExportViewModel.estimateFileSize("Ultra", resolution, fps, videoDurationMs)),
+                Icons.Default.Bolt)
         )
     }
 
     val estimatedSize = remember(resolution, fps, quality, videoDurationMs) {
-        val bitRate = when (quality) {
-            "Good" -> 5_000_000L
-            "Ultra" -> 20_000_000L
-            else -> 10_000_000L
-        }
-        val durationSec = if (videoDurationMs > 0) videoDurationMs / 1000.0 else 30.0
-        val bytes = (bitRate * durationSec / 8).toLong()
-        when {
-            bytes >= 1_073_741_824 -> "%.1f GB".format(bytes / 1_073_741_824.0)
-            bytes >= 1_048_576 -> "%d MB".format(bytes / 1_048_576)
-            else -> "%d KB".format(bytes / 1024)
-        }
+        val bytes = ExportViewModel.estimateFileSize(quality, resolution, fps, videoDurationMs)
+        ExportViewModel.formatFileSize(bytes)
     }
 
     Scaffold(
@@ -212,9 +208,16 @@ fun ExportScreen(
                     }
                 }
 
+                val durationLabel = remember(videoDurationMs, fps) {
+                    val totalSec = if (videoDurationMs > 0) videoDurationMs / 1000 else 0
+                    val min = totalSec / 60
+                    val sec = totalSec % 60
+                    "%02d:%02d · %dFPS".format(min, sec, fps)
+                }
+
                 FileSizeCard(
                     estimatedSize = estimatedSize,
-                    duration = if (fps == 60) "00:42 · 60FPS" else "00:42 · 30FPS"
+                    duration = durationLabel
                 )
 
                 Button(
