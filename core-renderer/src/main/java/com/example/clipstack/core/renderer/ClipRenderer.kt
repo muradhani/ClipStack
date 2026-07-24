@@ -11,6 +11,7 @@ import com.example.clipstack.domain.VideoClip
 
 /**
  * Orchestrates decoding and rendering of a single video clip.
+ * Decoding runs on a background thread; the GL thread only draws the latest frame.
  */
 class ClipRenderer(
     private val context: Context,
@@ -28,9 +29,6 @@ class ClipRenderer(
     var videoHeight = 0
         private set
     private var rotation = 0
-
-    private var lastDecodedPtsUs = -1L
-    private var initialFrameDecoded = false
 
     @Volatile
     private var frameAvailable = false
@@ -61,6 +59,13 @@ class ClipRenderer(
         decoder?.start()
 
         oesRenderer.setup()
+
+        // Refine dimensions once decoder reports output format
+        decoder?.let { d ->
+            if (d.outputWidth > 0 && d.outputHeight > 0) {
+                applyOutputDimensions(d.outputWidth, d.outputHeight)
+            }
+        }
     }
 
     override fun onFrameAvailable(st: SurfaceTexture?) {
@@ -68,41 +73,21 @@ class ClipRenderer(
     }
 
     /**
-     * Renders a frame, pacing decoding with the target playback time.
-     * @param targetTimeUs audio clock in µs. ≥0 = playing (decode to catch up), <0 = paused.
+     * Renders the latest available frame. Non-blocking on GL thread.
+     * @param targetTimeUs audio clock in µs. Passed to decoder for pacing.
      */
     fun render(modelMatrix: FloatArray, targetTimeUs: Long = -1L): Long {
-        // Decode the first frame so the preview isn't blank
-        if (!initialFrameDecoded) {
-            val pts = decoder?.decodeFrame() ?: -1L
-            if (pts >= 0) {
-                lastDecodedPtsUs = pts
-                initialFrameDecoded = true
-            }
-            // Refine dimensions from the codec output format (more reliable than extractor)
-            decoder?.let { d ->
-                if (d.outputWidth > 0 && d.outputHeight > 0) {
-                    val ow = d.outputWidth
-                    val oh = d.outputHeight
-                    // Apply rotation swap to output dims too
-                    if (rotation == 90 || rotation == 270) {
-                        videoWidth = oh; videoHeight = ow
-                    } else {
-                        videoWidth = ow; videoHeight = oh
-                    }
-                }
-            }
-        } else if (targetTimeUs >= 0 && lastDecodedPtsUs < targetTimeUs) {
-            // Decode up to 5 frames per render to catch up
-            var attempts = 0
-            while (lastDecodedPtsUs < targetTimeUs && attempts < 5) {
-                val pts = decoder?.decodeFrame() ?: break
-                if (pts < 0) break
-                lastDecodedPtsUs = pts
-                attempts++
+        // Tell the decoder what time to decode up to
+        decoder?.setTargetTime(targetTimeUs)
+
+        // Refine dimensions from codec output (more reliable than extractor)
+        decoder?.let { d ->
+            if (d.outputWidth > 0 && videoWidth == 0) {
+                applyOutputDimensions(d.outputWidth, d.outputHeight)
             }
         }
 
+        // Grab the latest decoded frame (non-blocking)
         if (frameAvailable) {
             surfaceTexture?.updateTexImage()
             surfaceTexture?.getTransformMatrix(stMatrix)
@@ -110,13 +95,19 @@ class ClipRenderer(
         }
 
         oesRenderer.draw(textureId, stMatrix, modelMatrix)
-        return lastDecodedPtsUs
+        return decoder?.lastPtsUs ?: -1L
+    }
+
+    private fun applyOutputDimensions(ow: Int, oh: Int) {
+        if (rotation == 90 || rotation == 270) {
+            videoWidth = oh; videoHeight = ow
+        } else {
+            videoWidth = ow; videoHeight = oh
+        }
     }
 
     fun seekTo(positionUs: Long) {
         decoder?.seekTo(positionUs)
-        lastDecodedPtsUs = -1L
-        initialFrameDecoded = false
     }
 
     fun release() {
