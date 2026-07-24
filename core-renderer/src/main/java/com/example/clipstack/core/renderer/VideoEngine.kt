@@ -25,6 +25,9 @@ interface VideoEngine {
     // Trim: fractions [0..1] of the full duration
     fun setMainTrimFraction(start: Float, end: Float) {}
 
+    // Audio controls
+    fun setVolume(volume: Float) {}
+
     // Track info
     fun hasGameplayVideo(): Boolean = false
     fun hasSubtitles(): Boolean = false
