@@ -21,6 +21,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.compose.icons.core)
     implementation(libs.compose.icons.extended)
+    implementation(libs.androidx.activity.compose)
     implementation(project(":common-ui"))
     implementation(project(":core-renderer"))
     implementation(project(":domain"))

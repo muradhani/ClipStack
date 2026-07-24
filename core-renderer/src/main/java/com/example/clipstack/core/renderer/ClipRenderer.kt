@@ -93,9 +93,9 @@ class ClipRenderer(
                 }
             }
         } else if (targetTimeUs >= 0 && lastDecodedPtsUs < targetTimeUs) {
-            // Decode up to 3 frames per render to catch up, then stop
+            // Decode up to 5 frames per render to catch up
             var attempts = 0
-            while (lastDecodedPtsUs < targetTimeUs && attempts < 3) {
+            while (lastDecodedPtsUs < targetTimeUs && attempts < 5) {
                 val pts = decoder?.decodeFrame() ?: break
                 if (pts < 0) break
                 lastDecodedPtsUs = pts
