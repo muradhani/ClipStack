@@ -325,23 +325,35 @@ fun EditorScreen(
                         .pointerInput(Unit) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
+                                // Pause audio during scrub so it doesn't run ahead
+                                val wasPlaying = isPlaying
+                                if (wasPlaying) {
+                                    videoEngine.pause()
+                                    isPlaying = false
+                                }
                                 isSeeking = true
                                 val w = size.width.toFloat().coerceAtLeast(1f)
                                 progress = (down.position.x / w).coerceIn(0f, 1f)
                                 currentTimeMs = (progress * durationMs).toLong()
                                 videoEngine.seekTo(currentTimeMs)
 
-                                drag(down.id) { change ->
-                                    progress = (change.position.x / w).coerceIn(0f, 1f)
-                                    currentTimeMs = (progress * durationMs).toLong()
-                                    // seekTo just sets a pending position — onDrawFrame coalesces
-                                    videoEngine.seekTo(currentTimeMs)
-                                    change.consume()
+                                try {
+                                    drag(down.id) { change ->
+                                        progress = (change.position.x / w).coerceIn(0f, 1f)
+                                        currentTimeMs = (progress * durationMs).toLong()
+                                        videoEngine.seekTo(currentTimeMs)
+                                        change.consume()
+                                    }
+                                } finally {
+                                    // Always runs — even if drag() is cancelled
+                                    val finalPos = currentTimeMs
+                                    videoEngine.seekTo(finalPos)
+                                    isSeeking = false
+                                    if (wasPlaying) {
+                                        videoEngine.playFrom(finalPos)
+                                        isPlaying = true
+                                    }
                                 }
-
-                                // Final seek to exact release position
-                                videoEngine.seekTo(currentTimeMs)
-                                isSeeking = false
                             }
                         },
                     contentAlignment = Alignment.CenterStart,
@@ -408,7 +420,11 @@ fun EditorScreen(
             ) {
                 CircleButton(size = 36.dp, color = Color.Transparent, onClick = {
                     val newPos = (currentTimeMs - 5000).coerceAtLeast(0)
-                    videoEngine.seekTo(newPos)
+                    if (isPlaying) {
+                        videoEngine.playFrom(newPos)
+                    } else {
+                        videoEngine.seekTo(newPos)
+                    }
                 }) {
                     Icon(Icons.Default.SkipPrevious, "Rewind", tint = colors.mu, modifier = Modifier.size(18.dp))
                 }
@@ -435,7 +451,11 @@ fun EditorScreen(
 
                 CircleButton(size = 36.dp, color = Color.Transparent, onClick = {
                     val newPos = (currentTimeMs + 5000).coerceAtMost(durationMs)
-                    videoEngine.seekTo(newPos)
+                    if (isPlaying) {
+                        videoEngine.playFrom(newPos)
+                    } else {
+                        videoEngine.seekTo(newPos)
+                    }
                 }) {
                     Icon(Icons.Default.SkipNext, "Forward", tint = colors.mu, modifier = Modifier.size(18.dp))
                 }

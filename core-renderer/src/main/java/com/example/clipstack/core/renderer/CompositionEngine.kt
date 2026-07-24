@@ -80,64 +80,68 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     // ─── Playback Control ─────────────────────────────────────────
     //
     // State model:
-    //   _positionMs   – authoritative "where we are" (updated by seek, pause, play)
-    //   _isPlaying    – whether audio/video should be advancing
+    //   _positionMs        – "where we are" when not actively playing
+    //   _isPlaying         – whether audio/video should be advancing
     //   pendingVideoSeekUs – pending seek for the video decoder (consumed by onDrawFrame)
-    //   _audioStarted – whether audio MediaPlayer.start() has been called after last seek
+    //   _audioStarted      – whether audio MediaPlayer.start() has been called after last seek
     //
     // Position source of truth:
-    //   Paused / seeking: _positionMs (set by seekTo or pause)
-    //   Playing:          audioPlayer.currentPosition once audio has started,
-    //                     _positionMs while audio is still seeking
+    //   Paused / seeking:  _positionMs
+    //   Playing:           audioPlayer.currentPosition (once _audioStarted is true)
 
     @Volatile private var _positionMs = 0L
     @Volatile private var _audioStarted = false
     @Volatile private var pendingVideoSeekUs = Long.MIN_VALUE
 
     override fun play() {
+        // Resume from the current stored position
         val dur = getDurationMs()
         val trimStartMs = if (dur > 0) (mainTrimStartFrac * dur).toLong() else 0L
         val trimEndMs = if (dur > 0) (mainTrimEndFrac * dur).toLong() else dur
 
-        // Decide where to start: use current position unless it's outside the trim range
         var startPos = _positionMs
         if (dur > 0 && (startPos < trimStartMs || startPos >= trimEndMs - 100)) {
             startPos = trimStartMs
         }
+        startPlaybackAt(startPos)
+    }
 
-        _positionMs = startPos
+    override fun playFrom(positionMs: Long) {
+        // Play from an explicit position (e.g. after scrubbing)
+        startPlaybackAt(positionMs)
+    }
+
+    private fun startPlaybackAt(positionMs: Long) {
+        _positionMs = positionMs
         _audioStarted = false
         _isPlaying = true
+        pendingVideoSeekUs = positionMs * 1000L
 
-        // Tell the video decoder to seek (flushes EOS if needed)
-        pendingVideoSeekUs = startPos * 1000L
-
-        // Seek and start audio
         try {
             audioPlayer?.setOnSeekCompleteListener { mp ->
                 mp.setOnSeekCompleteListener(null)
                 if (_isPlaying) {
                     try { mp.start() } catch (_: Exception) {}
                     try {
-                        bgMusicPlayer?.seekTo(startPos.toInt())
+                        bgMusicPlayer?.seekTo(positionMs.toInt())
                         bgMusicPlayer?.start()
                     } catch (_: Exception) {}
                     _audioStarted = true
                 }
             }
-            audioPlayer?.seekTo(startPos.toInt())
+            audioPlayer?.seekTo(positionMs.toInt())
         } catch (_: Exception) {
-            // Fallback: start directly
             try { audioPlayer?.start() } catch (_: Exception) {}
-            try { bgMusicPlayer?.seekTo(startPos.toInt()); bgMusicPlayer?.start() } catch (_: Exception) {}
+            try { bgMusicPlayer?.seekTo(positionMs.toInt()); bgMusicPlayer?.start() } catch (_: Exception) {}
             _audioStarted = true
         }
     }
 
     override fun pause() {
+        val wasPlaying = _isPlaying
         _isPlaying = false
-        // Capture position BEFORE pausing audio, while currentPosition is still valid
-        if (_audioStarted) {
+        // Snapshot position BEFORE pausing, while currentPosition is valid
+        if (wasPlaying && _audioStarted) {
             val audioPos = try { audioPlayer?.currentPosition?.toLong() } catch (_: Exception) { null }
             if (audioPos != null && audioPos > 0) {
                 _positionMs = audioPos
@@ -151,21 +155,17 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     override fun seekTo(positionMs: Long) {
         _positionMs = positionMs
         pendingVideoSeekUs = positionMs * 1000L
-        // Audio player is NOT seeked during scrubbing — rapid seeks put
-        // MediaPlayer in an unreliable state. Audio is seeked in play().
     }
 
     override fun isPlaying(): Boolean = _isPlaying
 
     override fun getCurrentPositionMs(): Long {
-        // During active playback with audio started, use audio player as source of truth
         if (_isPlaying && _audioStarted) {
             return try {
                 val pos = audioPlayer?.currentPosition?.toLong() ?: _positionMs
                 if (pos >= 0) pos else _positionMs
             } catch (_: Exception) { _positionMs }
         }
-        // Otherwise (paused, seeking, or audio not yet started), use stored position
         return _positionMs
     }
 
