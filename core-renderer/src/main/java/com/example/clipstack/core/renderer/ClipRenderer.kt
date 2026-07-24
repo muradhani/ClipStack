@@ -108,8 +108,6 @@ class ClipRenderer(
 
     fun seekTo(positionUs: Long) {
         decoder?.seekTo(positionUs)
-        // Tell decoder to decode at least one frame at the seek position
-        decoder?.setTargetTime(positionUs)
     }
 
     fun release() {
