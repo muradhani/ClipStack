@@ -73,11 +73,7 @@ class ExportViewModel(
             }
         }
 
-        val bitRate = when (quality) {
-            "Good" -> BITRATE_GOOD
-            "Ultra" -> BITRATE_ULTRA
-            else -> BITRATE_BEST
-        }
+        val bitRate = calculateBitrate(quality, resolution, fps)
 
         val timeline = engine.getTimeline()
         val (trimStart, trimEnd) = engine.getTrimRange()
@@ -190,9 +186,42 @@ class ExportViewModel(
 
     companion object {
         private const val TAG = "ExportViewModel"
-        private const val BITRATE_GOOD = 5_000_000
-        private const val BITRATE_BEST = 10_000_000
-        private const val BITRATE_ULTRA = 20_000_000
         private const val EXPORT_CACHE_DIR = "exports"
+
+        // Base bitrates at 1080p@30fps — scaled by resolution and frame rate
+        private const val BASE_BITRATE_GOOD = 5_000_000
+        private const val BASE_BITRATE_BEST = 10_000_000
+        private const val BASE_BITRATE_ULTRA = 20_000_000
+
+        /**
+         * Calculates the effective bitrate scaled by resolution and frame rate.
+         * Base rates are calibrated for 1080p@30fps.
+         */
+        fun calculateBitrate(quality: String, resolution: String, fps: Int): Int {
+            val baseBitrate = when (quality) {
+                "Good" -> BASE_BITRATE_GOOD
+                "Ultra" -> BASE_BITRATE_ULTRA
+                else -> BASE_BITRATE_BEST
+            }
+            val resolutionScale = if (resolution == "720p") 0.56f else 1.0f // 720p has ~56% the pixels of 1080p
+            val fpsScale = fps / 30f // 60fps needs ~2× the data of 30fps
+            return (baseBitrate * resolutionScale * fpsScale.coerceIn(0.5f, 2.5f)).toInt()
+        }
+
+        /**
+         * Estimates the output file size in bytes for given export parameters.
+         */
+        fun estimateFileSize(quality: String, resolution: String, fps: Int, durationMs: Long): Long {
+            val bitrate = calculateBitrate(quality, resolution, fps)
+            val durationSec = if (durationMs > 0) durationMs / 1000.0 else 30.0
+            // Add ~5% overhead for container + audio
+            return ((bitrate * durationSec / 8) * 1.05).toLong()
+        }
+
+        fun formatFileSize(bytes: Long): String = when {
+            bytes >= 1_073_741_824 -> "%.1f GB".format(bytes / 1_073_741_824.0)
+            bytes >= 1_048_576 -> "%d MB".format(bytes / 1_048_576)
+            else -> "%d KB".format(bytes / 1024)
+        }
     }
 }
