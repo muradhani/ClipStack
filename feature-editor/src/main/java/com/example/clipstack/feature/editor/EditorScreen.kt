@@ -69,6 +69,8 @@ import com.example.clipstack.common.ui.theme.Green
 import com.example.clipstack.common.ui.theme.LocalClipStackColors
 import com.example.clipstack.common.ui.theme.Violet
 import com.example.clipstack.core.renderer.VideoEngine
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
@@ -97,6 +99,14 @@ fun EditorScreen(
     var gameEnd by remember { mutableFloatStateOf(0.70f) }
     var subStart by remember { mutableFloatStateOf(0.20f) }
     var subEnd by remember { mutableFloatStateOf(0.75f) }
+
+    // Stop audio & reset when leaving the editor screen
+    DisposableEffect(videoEngine) {
+        onDispose {
+            videoEngine.pause()
+            videoEngine.seekTo(0)
+        }
+    }
 
     // Poll playback position
     LaunchedEffect(Unit) {
@@ -468,7 +478,14 @@ private fun TimelineTrack(
     onDragEnd: (start: Float, end: Float) -> Unit,
 ) {
     val colors = LocalClipStackColors.current
-    val handleThreshold = 40f // px — touch zone for detecting edge drag
+    val handleThreshold = 40f
+
+    // Keep references stable so pointerInput(Unit) always sees the latest values
+    val curStart by rememberUpdatedState(startFraction)
+    val curEnd by rememberUpdatedState(endFraction)
+    val curOnStart by rememberUpdatedState(onStartChange)
+    val curOnEnd by rememberUpdatedState(onEndChange)
+    val curOnDragEnd by rememberUpdatedState(onDragEnd)
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -492,15 +509,14 @@ private fun TimelineTrack(
                 .height(32.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(color.copy(alpha = 0.10f))
-                .pointerInput(startFraction, endFraction) {
+                .pointerInput(Unit) {
                     val trackW = size.width.toFloat()
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val touchX = down.position.x
-                        val startPx = trackW * startFraction
-                        val endPx = trackW * endFraction
+                        val startPx = trackW * curStart
+                        val endPx = trackW * curEnd
 
-                        // Decide: drag start handle, end handle, or whole clip
                         val distStart = kotlin.math.abs(touchX - startPx)
                         val distEnd = kotlin.math.abs(touchX - endPx)
                         val insideClip = touchX in startPx..endPx
@@ -513,24 +529,24 @@ private fun TimelineTrack(
                         }
 
                         if (mode != null) {
-                            val clipWidth = endFraction - startFraction
+                            val clipWidth = curEnd - curStart
+                            val touchOffset = touchX - startPx
+
                             drag(down.id) { change ->
                                 val frac = (change.position.x / trackW).coerceIn(0f, 1f)
                                 when (mode) {
-                                    DragMode.START -> onStartChange(frac.coerceAtMost(endFraction - 0.03f))
-                                    DragMode.END -> onEndChange(frac.coerceAtLeast(startFraction + 0.03f))
+                                    DragMode.START -> curOnStart(frac.coerceAtMost(curEnd - 0.03f))
+                                    DragMode.END -> curOnEnd(frac.coerceAtLeast(curStart + 0.03f))
                                     DragMode.MOVE -> {
-                                        val center = frac
-                                        val half = clipWidth / 2f
-                                        val newStart = (center - half).coerceAtLeast(0f)
-                                        val newEnd = (newStart + clipWidth).coerceAtMost(1f)
-                                        onStartChange(newEnd - clipWidth)
-                                        onEndChange(newEnd)
+                                        val newStart = ((change.position.x - touchOffset) / trackW)
+                                            .coerceIn(0f, 1f - clipWidth)
+                                        curOnStart(newStart)
+                                        curOnEnd(newStart + clipWidth)
                                     }
                                 }
                                 change.consume()
                             }
-                            onDragEnd(startFraction, endFraction)
+                            curOnDragEnd(curStart, curEnd)
                         }
                     }
                 },
