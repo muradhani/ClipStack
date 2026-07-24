@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
@@ -41,9 +42,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.clipstack.common.ui.components.BackBar
@@ -65,7 +67,6 @@ import com.example.clipstack.common.ui.theme.Green
 import com.example.clipstack.common.ui.theme.LocalClipStackColors
 import com.example.clipstack.common.ui.theme.Violet
 import com.example.clipstack.common.ui.theme.VioletDark
-import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 private data class QualityPreset(
@@ -78,33 +79,29 @@ private data class QualityPreset(
 
 @Composable
 fun ExportScreen(
+    viewModel: ExportViewModel,
     onBack: () -> Unit,
-    onExport: (resolution: String, fps: Int, quality: String) -> Unit
+    onSaveToGallery: () -> Unit,
+    onShare: () -> Unit
 ) {
     val colors = LocalClipStackColors.current
     var resolution by remember { mutableStateOf("1080p") }
     var fps by remember { mutableIntStateOf(60) }
     var quality by remember { mutableStateOf("Best") }
-    var exporting by remember { mutableStateOf(false) }
-    var progress by remember { mutableFloatStateOf(0f) }
-    var done by remember { mutableStateOf(false) }
 
-    val progressValue by animateFloatAsState(
-        targetValue = progress.coerceIn(0f, 1f),
+    val exportState by viewModel.state.collectAsState()
+
+    val animatedProgress by animateFloatAsState(
+        targetValue = when (val s = exportState) {
+            is ExportViewModel.ExportState.Exporting -> s.progress.coerceIn(0f, 1f)
+            else -> 0f
+        },
         animationSpec = spring(dampingRatio = 0.9f, stiffness = 180f),
         label = "export-progress"
     )
 
-    LaunchedEffect(exporting, resolution, fps, quality) {
-        if (!exporting) return@LaunchedEffect
-        progress = 0f
-        repeat(25) { step ->
-            delay(110)
-            progress = (step + 1) / 25f
-        }
-        exporting = false
-        done = true
-    }
+    // Reset ViewModel state when leaving the screen
+    DisposableEffect(Unit) { onDispose { viewModel.reset() } }
 
     val qualityPresets = remember {
         listOf(
@@ -139,16 +136,22 @@ fun ExportScreen(
             )
         }
     ) { innerPadding ->
-        when {
-            done -> ExportDoneState(
+        when (val state = exportState) {
+            is ExportViewModel.ExportState.Done -> ExportDoneState(
                 modifier = Modifier.padding(innerPadding),
-                onSave = { done = false },
-                onShare = { done = false }
+                onSave = onSaveToGallery,
+                onShare = onShare
             )
 
-            exporting -> ExportingState(
+            is ExportViewModel.ExportState.Error -> ExportErrorState(
                 modifier = Modifier.padding(innerPadding),
-                progress = progressValue
+                message = state.message,
+                onRetry = { viewModel.reset() }
+            )
+
+            is ExportViewModel.ExportState.Exporting -> ExportingState(
+                modifier = Modifier.padding(innerPadding),
+                progress = animatedProgress
             )
 
             else -> Column(
@@ -211,9 +214,7 @@ fun ExportScreen(
 
                 Button(
                     onClick = {
-                        done = false
-                        exporting = true
-                        onExport(resolution, fps, quality)
+                        viewModel.startExport(resolution, fps, quality)
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -610,4 +611,75 @@ private fun ExportSectionLabel(title: String) {
         fontWeight = FontWeight.Medium,
         letterSpacing = 1.4.sp
     )
+}
+
+@Composable
+private fun ExportErrorState(
+    modifier: Modifier = Modifier,
+    message: String,
+    onRetry: () -> Unit
+) {
+    val colors = LocalClipStackColors.current
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.bg)
+            .padding(horizontal = 24.dp)
+            .navigationBarsPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(96.dp)
+                .clip(CircleShape)
+                .background(Color(0xFFFF5252).copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFFF5252)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ErrorOutline,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(34.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(24.dp))
+        Text(
+            text = "Export Failed",
+            color = colors.tx,
+            fontSize = 28.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = message,
+            color = colors.mu,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 280.dp)
+        )
+        Spacer(modifier = Modifier.height(28.dp))
+        Button(
+            onClick = onRetry,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp),
+            shape = RoundedCornerShape(18.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Violet,
+                contentColor = Color.White
+            )
+        ) {
+            Text("Try Again", fontWeight = FontWeight.SemiBold)
+        }
+    }
 }

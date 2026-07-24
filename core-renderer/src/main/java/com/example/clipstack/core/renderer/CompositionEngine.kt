@@ -335,4 +335,12 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     companion object {
         private const val TAG = "CompositionEngine"
     }
+
+    // ─── Export Accessors ────────────────────────────────────────
+
+    fun getTimeline(): Timeline = timeline
+
+    fun getMainVideoUri(): Uri? = mainVideoUri
+
+    fun getTrimRange(): Pair<Float, Float> = mainTrimStartFrac to mainTrimEndFrac
 }

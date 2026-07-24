@@ -18,6 +18,7 @@ import com.example.clipstack.feature.editor.AspectRatioScreen
 import com.example.clipstack.feature.editor.TranscriptionScreen
 import com.example.clipstack.feature.editor.SubtitleScreen
 import com.example.clipstack.feature.export.ExportScreen
+import com.example.clipstack.feature.export.ExportViewModel
 import com.example.clipstack.feature.home.HomeScreen
 import com.example.clipstack.feature.home.SplashScreen
 import com.example.clipstack.feature.project.LayoutSelectionScreen
@@ -27,8 +28,10 @@ import com.example.clipstack.domain.LayoutType
 import org.koin.android.ext.android.inject
 
 import android.Manifest
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 
 class MainActivity : ComponentActivity() {
@@ -161,10 +164,22 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     composable("export") {
+                        val exportViewModel: ExportViewModel by inject()
                         ExportScreen(
+                            viewModel = exportViewModel,
                             onBack = { navController.popBackStack() },
-                            onExport = { _, _, _ ->
-                                // Export logic handled inside ExportScreen
+                            onSaveToGallery = {
+                                val saved = exportViewModel.saveToGallery()
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    if (saved) "Saved to gallery" else "Save failed",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            onShare = {
+                                exportViewModel.createShareIntent()?.let { intent ->
+                                    startActivity(Intent.createChooser(intent, "Share video"))
+                                }
                             }
                         )
                     }

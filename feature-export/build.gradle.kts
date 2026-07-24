@@ -22,8 +22,13 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(project(":common-ui"))
     implementation(project(":domain"))
-    
+    implementation(project(":core-export"))
+    implementation(project(":core-renderer"))
+
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.koin.compose)
 }
 
 
