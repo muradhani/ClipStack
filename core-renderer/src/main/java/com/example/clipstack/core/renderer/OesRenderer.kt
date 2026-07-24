@@ -29,7 +29,7 @@ class OesRenderer {
     private val fragmentSource = """
         #version 300 es
         #extension GL_OES_EGL_image_external_essl3 : require
-        precision mediump float;
+        precision highp float;
         in vec2 vTexCoord;
         uniform samplerExternalOES sTexture;
         out vec4 fragColor;

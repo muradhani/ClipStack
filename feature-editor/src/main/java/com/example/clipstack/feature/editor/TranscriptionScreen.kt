@@ -91,7 +91,8 @@ data class TranscriptSegment(
 )
 
 /**
- * Extracts audio from video as PCM WAV file for on-device speech recognition.
+ * Extracts audio from video as mono 16kHz 16-bit PCM WAV for speech recognition.
+ * Vosk requires mono audio; stereo is downmixed and resampled to 16kHz.
  */
 private suspend fun extractAudioToWav(context: Context, videoUri: Uri): File? = withContext(Dispatchers.IO) {
     try {
@@ -113,22 +114,19 @@ private suspend fun extractAudioToWav(context: Context, videoUri: Uri): File? = 
 
         extractor.selectTrack(audioTrack)
         val mime = audioFormat.getString(MediaFormat.KEY_MIME)!!
-        val sampleRate = audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        val srcSampleRate = audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
         val channels = audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
 
         val codec = MediaCodec.createDecoderByType(mime)
         codec.configure(audioFormat, null, null, 0)
         codec.start()
 
-        val outputFile = File(context.cacheDir, "transcribe_audio.wav")
-        val pcmFile = File(context.cacheDir, "transcribe_audio.pcm")
-        val fos = FileOutputStream(pcmFile)
+        // Collect raw PCM samples as shorts
+        val allSamples = mutableListOf<Short>()
         val bufferInfo = MediaCodec.BufferInfo()
         var eos = false
-        var totalBytes = 0L
 
         while (!eos) {
-            // Feed input
             val inIdx = codec.dequeueInputBuffer(10000)
             if (inIdx >= 0) {
                 val inBuf = codec.getInputBuffer(inIdx)!!
@@ -141,50 +139,89 @@ private suspend fun extractAudioToWav(context: Context, videoUri: Uri): File? = 
                 }
             }
 
-            // Drain output
             val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10000)
             if (outIdx >= 0) {
                 if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) eos = true
                 val outBuf = codec.getOutputBuffer(outIdx)!!
-                val data = ByteArray(bufferInfo.size)
-                outBuf.get(data)
-                fos.write(data)
-                totalBytes += data.size
+                outBuf.order(ByteOrder.LITTLE_ENDIAN)
+                val shortBuf = outBuf.asShortBuffer()
+                val numShorts = bufferInfo.size / 2
+                for (i in 0 until numShorts) {
+                    allSamples.add(shortBuf.get(i))
+                }
                 codec.releaseOutputBuffer(outIdx, false)
             }
         }
 
-        fos.close()
         codec.stop()
         codec.release()
         extractor.release()
 
-        // Write WAV header
-        val wavFos = FileOutputStream(outputFile)
+        if (allSamples.isEmpty()) return@withContext null
+
+        // Down-mix to mono if stereo
+        val monoSamples: ShortArray = if (channels >= 2) {
+            val monoLen = allSamples.size / channels
+            ShortArray(monoLen) { i ->
+                var sum = 0L
+                for (ch in 0 until channels) {
+                    sum += allSamples[i * channels + ch]
+                }
+                (sum / channels).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            }
+        } else {
+            allSamples.toShortArray()
+        }
+
+        // Resample to 16kHz using linear interpolation
+        val targetRate = 16000
+        val resampledSamples: ShortArray = if (srcSampleRate != targetRate) {
+            val ratio = srcSampleRate.toDouble() / targetRate
+            val outLen = (monoSamples.size / ratio).toInt()
+            ShortArray(outLen) { i ->
+                val srcPos = i * ratio
+                val idx = srcPos.toInt().coerceIn(0, monoSamples.size - 2)
+                val frac = (srcPos - idx).toFloat()
+                val s0 = monoSamples[idx]
+                val s1 = monoSamples[(idx + 1).coerceAtMost(monoSamples.size - 1)]
+                (s0 + (s1 - s0) * frac).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            }
+        } else {
+            monoSamples
+        }
+
+        // Write mono 16kHz WAV
+        val outputFile = File(context.cacheDir, "transcribe_audio.wav")
+        val totalBytes = resampledSamples.size * 2L
         val bitsPerSample = 16
-        val byteRate = sampleRate * channels * bitsPerSample / 8
-        val blockAlign = channels * bitsPerSample / 8
+        val monoChannels = 1
+        val byteRate = targetRate * monoChannels * bitsPerSample / 8
+        val blockAlign = monoChannels * bitsPerSample / 8
 
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-        header.put("RIFF".toByteArray())
-        header.putInt((36 + totalBytes).toInt())
-        header.put("WAVE".toByteArray())
-        header.put("fmt ".toByteArray())
-        header.putInt(16) // chunk size
-        header.putShort(1) // PCM format
-        header.putShort(channels.toShort())
-        header.putInt(sampleRate)
-        header.putInt(byteRate)
-        header.putShort(blockAlign.toShort())
-        header.putShort(bitsPerSample.toShort())
-        header.put("data".toByteArray())
-        header.putInt(totalBytes.toInt())
-        wavFos.write(header.array())
+        FileOutputStream(outputFile).use { fos ->
+            val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+            header.put("RIFF".toByteArray())
+            header.putInt((36 + totalBytes).toInt())
+            header.put("WAVE".toByteArray())
+            header.put("fmt ".toByteArray())
+            header.putInt(16)
+            header.putShort(1) // PCM
+            header.putShort(monoChannels.toShort())
+            header.putInt(targetRate)
+            header.putInt(byteRate)
+            header.putShort(blockAlign.toShort())
+            header.putShort(bitsPerSample.toShort())
+            header.put("data".toByteArray())
+            header.putInt(totalBytes.toInt())
+            fos.write(header.array())
 
-        // Append PCM data
-        pcmFile.inputStream().use { it.copyTo(wavFos) }
-        wavFos.close()
-        pcmFile.delete()
+            // Write samples
+            val dataBuf = ByteBuffer.allocate(resampledSamples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+            for (s in resampledSamples) {
+                dataBuf.putShort(s)
+            }
+            fos.write(dataBuf.array())
+        }
 
         outputFile
     } catch (e: Exception) {
