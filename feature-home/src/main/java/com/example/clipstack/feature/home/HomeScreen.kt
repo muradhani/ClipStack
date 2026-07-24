@@ -30,10 +30,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.clipstack.common.ui.theme.*
 
+data class RecentProjectItem(
+    val id: String,
+    val name: String,
+    val createdAt: Long
+)
+
 @Composable
 fun HomeScreen(
     onNewProject: () -> Unit,
     onOpenSettings: () -> Unit,
+    recentProjects: List<RecentProjectItem> = emptyList(),
+    onOpenProject: (String) -> Unit = {},
 ) {
     val colors = LocalClipStackColors.current
 
@@ -218,20 +226,63 @@ fun HomeScreen(
                 }
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Empty state
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(120.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(colors.s1),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "No recent projects yet",
-                        color = colors.mu,
-                        fontSize = 13.sp
-                    )
+                if (recentProjects.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(120.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(colors.s1),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No recent projects yet",
+                            color = colors.mu,
+                            fontSize = 13.sp
+                        )
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.height(((recentProjects.size / 2 + 1).coerceAtMost(3) * 100).dp)
+                    ) {
+                        items(recentProjects) { project ->
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = colors.s1,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenProject(project.id) }
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Violet.copy(alpha = 0.15f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Default.ChevronRight,
+                                            contentDescription = null,
+                                            tint = Violet,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        text = project.name,
+                                        color = colors.tx,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

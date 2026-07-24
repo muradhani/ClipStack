@@ -92,6 +92,7 @@ fun EditorScreen(
     onSubtitles: () -> Unit,
     onAudio: () -> Unit = {},
     onAspectRatio: () -> Unit = {},
+    previewAspectRatio: Float = 9f / 16f,
 ) {
     val colors = LocalClipStackColors.current
     val editorBg = if (colors.isDark) Color(0xFF08080E) else Color(0xFFEAEAF4)
@@ -257,7 +258,7 @@ fun EditorScreen(
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .aspectRatio(9f / 16f)
+                    .aspectRatio(previewAspectRatio)
                     .clip(RoundedCornerShape(18.dp))
                     .background(Color.Black),
             ) {
