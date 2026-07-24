@@ -18,6 +18,7 @@ abstract class BaseRenderer : VideoEngine {
 
     protected var eglCore: EglCore? = null
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var surfaceReady = false
 
     protected var width: Int = 0
     protected var height: Int = 0
@@ -31,16 +32,16 @@ abstract class BaseRenderer : VideoEngine {
                 eglCore?.releaseSurface(eglSurface)
                 eglSurface = EGL14.EGL_NO_SURFACE
             }
-            val isNewContext = eglCore == null
-            if (isNewContext) {
+            if (eglCore == null) {
                 eglCore = EglCore()
             }
             if (!surface.isValid) return@runOnGLThread
             try {
                 eglSurface = eglCore!!.createWindowSurface(surface)
                 eglCore!!.makeCurrent(eglSurface)
-                if (isNewContext) {
+                if (!surfaceReady) {
                     onSurfaceCreated()
+                    surfaceReady = true
                 }
                 onSurfaceChanged(width, height)
             } catch (e: RuntimeException) {
@@ -53,6 +54,7 @@ abstract class BaseRenderer : VideoEngine {
     override fun detachSurface() {
         runOnGLThread {
             onSurfaceDestroyed()
+            surfaceReady = false
             eglCore?.let {
                 if (eglSurface != EGL14.EGL_NO_SURFACE) {
                     it.releaseSurface(eglSurface)

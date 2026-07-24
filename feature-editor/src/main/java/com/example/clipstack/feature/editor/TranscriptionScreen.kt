@@ -9,6 +9,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +50,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -192,6 +194,7 @@ private suspend fun extractAudioToWav(context: Context, videoUri: Uri): File? = 
 }
 
 enum class TranscriptLanguage(val label: String, val modelDir: String, val modelUrl: String) {
+    AUTO("Auto-detect", "", ""),
     ARABIC("العربية (Arabic)", "vosk-model-small-ar-0.22",
         "https://alphacephei.com/vosk/models/vosk-model-small-ar-0.22.zip"),
     ENGLISH("English", "vosk-model-small-en-us-0.15",
@@ -200,6 +203,69 @@ enum class TranscriptLanguage(val label: String, val modelDir: String, val model
         "https://alphacephei.com/vosk/models/vosk-model-small-fr-0.22.zip"),
     SPANISH("Español", "vosk-model-small-es-0.42",
         "https://alphacephei.com/vosk/models/vosk-model-small-es-0.42.zip"),
+}
+
+/**
+ * Auto-detects the language by trying Arabic and English on the first 10s of audio.
+ * Returns whichever model produces more recognized words.
+ */
+private suspend fun detectLanguage(
+    context: Context,
+    wavFile: File,
+    sampleRate: Int,
+    onProgress: (Float) -> Unit,
+): TranscriptLanguage = withContext(Dispatchers.IO) {
+    val candidates = listOf(TranscriptLanguage.ARABIC, TranscriptLanguage.ENGLISH)
+    var bestLang = TranscriptLanguage.ARABIC
+    var bestWordCount = 0
+
+    // Read first ~10 seconds of audio for detection
+    val bytesPerSec = sampleRate * 2 // 16-bit mono
+    val sampleBytes = (bytesPerSec * 10).toLong().coerceAtMost(wavFile.length() - 44)
+
+    for ((idx, lang) in candidates.withIndex()) {
+        val progressBase = idx.toFloat() / candidates.size * 0.6f
+        onProgress(progressBase)
+
+        val modelDir = ensureVoskModel(context, lang) { p ->
+            onProgress(progressBase + p * (0.6f / candidates.size))
+        } ?: continue
+
+        try {
+            val model = Model(modelDir.absolutePath)
+            val recognizer = Recognizer(model, sampleRate.toFloat())
+
+            val fis = FileInputStream(wavFile)
+            fis.skip(44)
+            val buffer = ByteArray(4096)
+            var bytesRead = 0L
+            var len: Int
+
+            while (fis.read(buffer).also { len = it } != -1 && bytesRead < sampleBytes) {
+                recognizer.acceptWaveForm(buffer, len)
+                bytesRead += len
+            }
+            fis.close()
+
+            val result = recognizer.finalResult
+            val obj = JSONObject(result)
+            val text = obj.optString("text", "")
+            val wordCount = text.split(" ").count { it.isNotBlank() }
+
+            recognizer.close()
+            model.close()
+
+            if (wordCount > bestWordCount) {
+                bestWordCount = wordCount
+                bestLang = lang
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Detection failed for ${lang.label}", e)
+        }
+    }
+
+    onProgress(0.65f)
+    bestLang
 }
 
 /**
@@ -399,7 +465,7 @@ fun TranscriptionScreen(
     val segments = remember { mutableStateListOf<TranscriptSegment>() }
     var editingIndex by remember { mutableStateOf(-1) }
     var editText by remember { mutableStateOf("") }
-    var selectedLanguage by remember { mutableStateOf(TranscriptLanguage.ARABIC) }
+    var selectedLanguage by remember { mutableStateOf(TranscriptLanguage.AUTO) }
 
     Column(
         modifier = Modifier
@@ -505,7 +571,9 @@ fun TranscriptionScreen(
                     Text("Language", color = colors.mu, fontSize = 12.sp)
                     Spacer(Modifier.height(6.dp))
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         TranscriptLanguage.entries.forEach { lang ->
@@ -513,18 +581,15 @@ fun TranscriptionScreen(
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = if (isSelected) Violet else colors.s2,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable { selectedLanguage = lang },
+                                modifier = Modifier.clickable { selectedLanguage = lang },
                             ) {
                                 Text(
                                     lang.label,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     color = if (isSelected) Color.White else colors.mu,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -552,14 +617,25 @@ fun TranscriptionScreen(
                                 // Read sample rate from WAV header
                                 val sampleRate = readWavSampleRate(wavFile)
 
-                                statusText = "Downloading ${selectedLanguage.label} model (first time only)..."
+                                // Determine language (auto-detect or manual)
+                                val language = if (selectedLanguage == TranscriptLanguage.AUTO) {
+                                    statusText = "Detecting language..."
+                                    val detected = detectLanguage(context, wavFile, sampleRate) { p ->
+                                        progress = p * 0.5f
+                                    }
+                                    statusText = "Detected: ${detected.label}"
+                                    detected
+                                } else {
+                                    statusText = "Downloading ${selectedLanguage.label} model..."
+                                    selectedLanguage
+                                }
                                 
                                 // Transcribe using Vosk (file-based, no microphone)
                                 transcribeWithVosk(
                                     context = context,
                                     wavFile = wavFile,
                                     sampleRate = sampleRate,
-                                    language = selectedLanguage,
+                                    language = language,
                                     onSegment = { seg ->
                                         segments.add(seg)
                                     },
