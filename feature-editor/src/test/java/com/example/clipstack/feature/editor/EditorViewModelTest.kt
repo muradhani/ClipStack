@@ -1,10 +1,13 @@
 package com.example.clipstack.feature.editor
 
 import androidx.lifecycle.ViewModel
+import com.example.clipstack.domain.editor.DragMode
+import com.example.clipstack.domain.editor.TrackType
 import com.example.clipstack.domain.editor.UndoRedoManager
 import com.example.clipstack.domain.usecase.ScrubTimelineUseCase
 import com.example.clipstack.domain.usecase.SeekPlaybackUseCase
 import com.example.clipstack.domain.usecase.TogglePlayPauseUseCase
+import com.example.clipstack.domain.usecase.TrackDragUseCase
 import com.example.clipstack.domain.usecase.UpdateTrimUseCase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -13,6 +16,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.After
 import org.junit.Before
@@ -34,7 +38,6 @@ class EditorViewModelTest {
 
     @After
     fun tearDown() {
-        // Cancel the ViewModel's viewModelScope to stop the polling coroutine
         viewModel.clearForTest()
         Dispatchers.resetMain()
     }
@@ -45,10 +48,10 @@ class EditorViewModelTest {
         seekPlayback = SeekPlaybackUseCase(fake),
         scrubTimeline = ScrubTimelineUseCase(fake),
         updateTrim = UpdateTrimUseCase(fake),
+        trackDrag = TrackDragUseCase(),
         undoRedoManager = UndoRedoManager(),
     )
 
-    /** Calls the protected onCleared() via reflection to cancel viewModelScope. */
     private fun EditorViewModel.clearForTest() {
         val method = ViewModel::class.java.getDeclaredMethod("onCleared")
         method.isAccessible = true
@@ -62,18 +65,15 @@ class EditorViewModelTest {
     @Test
     fun `toggle play pause - starts playing when paused`() {
         assertFalse(state.isPlaying)
-
         viewModel.onIntent(EditorIntent.TogglePlayPause)
-
         assertTrue(state.isPlaying)
         assertTrue(controller.playing)
     }
 
     @Test
     fun `toggle play pause - pauses when playing`() {
-        viewModel.onIntent(EditorIntent.TogglePlayPause) // play
-        viewModel.onIntent(EditorIntent.TogglePlayPause) // pause
-
+        viewModel.onIntent(EditorIntent.TogglePlayPause)
+        viewModel.onIntent(EditorIntent.TogglePlayPause)
         assertFalse(state.isPlaying)
         assertFalse(controller.playing)
     }
@@ -83,11 +83,8 @@ class EditorViewModelTest {
     @Test
     fun `skip back seeks 5 seconds earlier`() {
         controller.currentPosition = 7_000L
-        // Ensure state has matching values through polling
         setStateWithDuration(10_000L)
-
         viewModel.onIntent(EditorIntent.SkipBack)
-
         assertTrue(controller.calls.last().startsWith("seekTo(2000)"))
     }
 
@@ -95,9 +92,7 @@ class EditorViewModelTest {
     fun `skip back clamps to zero`() {
         controller.currentPosition = 2_000L
         setStateWithDuration(10_000L)
-
         viewModel.onIntent(EditorIntent.SkipBack)
-
         assertTrue(controller.calls.last().startsWith("seekTo(0)"))
     }
 
@@ -105,9 +100,7 @@ class EditorViewModelTest {
     fun `skip forward seeks 5 seconds later`() {
         controller.currentPosition = 3_000L
         setStateWithDuration(10_000L)
-
         viewModel.onIntent(EditorIntent.SkipForward)
-
         assertTrue(controller.calls.last().startsWith("seekTo(8000)"))
     }
 
@@ -115,9 +108,7 @@ class EditorViewModelTest {
     fun `skip forward clamps to duration`() {
         controller.currentPosition = 8_000L
         setStateWithDuration(10_000L)
-
         viewModel.onIntent(EditorIntent.SkipForward)
-
         assertTrue(controller.calls.last().startsWith("seekTo(10000)"))
     }
 
@@ -127,11 +118,8 @@ class EditorViewModelTest {
         viewModel.onIntent(EditorIntent.TogglePlayPause)
         controller.calls.clear()
         controller.currentPosition = 3_000L
-        // Manually sync currentTimeMs for the skip calculation
         pollOnce()
-
         viewModel.onIntent(EditorIntent.SkipForward)
-
         assertTrue(controller.calls.any { it.startsWith("playFrom(8000)") })
     }
 
@@ -139,11 +127,9 @@ class EditorViewModelTest {
 
     @Test
     fun `scrub start pauses playback and marks seeking`() {
-        viewModel.onIntent(EditorIntent.TogglePlayPause) // playing
+        viewModel.onIntent(EditorIntent.TogglePlayPause)
         assertTrue(state.isPlaying)
-
         viewModel.onIntent(EditorIntent.ScrubStart(0.5f))
-
         assertTrue(state.isSeeking)
         assertFalse(state.isPlaying)
         assertTrue(controller.calls.contains("pause"))
@@ -153,9 +139,7 @@ class EditorViewModelTest {
     fun `scrub update moves progress`() {
         setStateWithDuration(10_000L)
         viewModel.onIntent(EditorIntent.ScrubStart(0.1f))
-
         viewModel.onIntent(EditorIntent.ScrubUpdate(0.7f))
-
         assertEquals(0.7f, state.progress, 0.001f)
         assertEquals(7_000L, state.currentTimeMs)
     }
@@ -163,10 +147,9 @@ class EditorViewModelTest {
     @Test
     fun `scrub end resumes if was playing`() {
         setStateWithDuration(10_000L)
-        viewModel.onIntent(EditorIntent.TogglePlayPause) // playing
+        viewModel.onIntent(EditorIntent.TogglePlayPause)
         viewModel.onIntent(EditorIntent.ScrubStart(0.5f))
         viewModel.onIntent(EditorIntent.ScrubEnd)
-
         assertTrue(state.isPlaying)
         assertFalse(state.isSeeking)
     }
@@ -176,46 +159,144 @@ class EditorViewModelTest {
         setStateWithDuration(10_000L)
         viewModel.onIntent(EditorIntent.ScrubStart(0.5f))
         viewModel.onIntent(EditorIntent.ScrubEnd)
-
         assertFalse(state.isPlaying)
         assertFalse(state.isSeeking)
     }
 
-    // ── Trim updates ─────────────────────────────────────────────────
+    // ── Track drag – start ───────────────────────────────────────────
 
     @Test
-    fun `update main start changes state`() {
-        viewModel.onIntent(EditorIntent.UpdateMainStart(0.2f))
-
-        assertEquals(0.2f, state.mainStart, 0.001f)
+    fun `track drag start near start handle selects START mode`() {
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.MAIN, 0.02f, 0.05f))
+        assertTrue(state.isDragging)
+        assertEquals(TrackType.MAIN, state.activeDragTrack)
+        assertEquals(DragMode.START, state.activeDragMode)
     }
 
     @Test
-    fun `main trim drag end applies trim and saves snapshot`() {
+    fun `track drag start near end handle selects END mode`() {
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.MAIN, 0.98f, 0.05f))
+        assertTrue(state.isDragging)
+        assertEquals(DragMode.END, state.activeDragMode)
+    }
+
+    @Test
+    fun `track drag start inside clip selects MOVE mode`() {
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.MAIN, 0.5f, 0.05f))
+        assertTrue(state.isDragging)
+        assertEquals(DragMode.MOVE, state.activeDragMode)
+    }
+
+    @Test
+    fun `track drag start outside interactive area is ignored`() {
+        // Start is at 0.3, end is at 0.7 — touch at 0.1 is outside with threshold 0.05
+        dragStartHandle(TrackType.MAIN, 0.3f)
+        viewModel.onIntent(EditorIntent.TrackDragEnd(TrackType.MAIN))
+
+        // Now mainStart=0.3. Touch at 0.1 with threshold 0.05 — not near start (0.3) or end (1.0) and not inside
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.MAIN, 0.1f, 0.05f))
+        assertFalse(state.isDragging)
+    }
+
+    // ── Track drag – update ──────────────────────────────────────────
+
+    @Test
+    fun `track drag update moves start handle`() {
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.MAIN, 0.0f, 0.05f))
+        viewModel.onIntent(EditorIntent.TrackDragUpdate(TrackType.MAIN, 0.25f))
+        assertEquals(0.25f, state.mainStart, 0.001f)
+        assertEquals(1f, state.mainEnd, 0.001f) // end unchanged
+    }
+
+    @Test
+    fun `track drag update moves end handle`() {
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.MAIN, 1.0f, 0.05f))
+        viewModel.onIntent(EditorIntent.TrackDragUpdate(TrackType.MAIN, 0.75f))
+        assertEquals(0f, state.mainStart, 0.001f) // start unchanged
+        assertEquals(0.75f, state.mainEnd, 0.001f)
+    }
+
+    @Test
+    fun `track drag update enforces minimum gap`() {
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.MAIN, 0.0f, 0.05f))
+        // Try to drag start past end (which is at 1.0)
+        viewModel.onIntent(EditorIntent.TrackDragUpdate(TrackType.MAIN, 0.99f))
+        assertEquals(0.97f, state.mainStart, 0.001f) // clamped to end - MIN_GAP
+    }
+
+    @Test
+    fun `track drag update MOVE mode shifts both handles`() {
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.MAIN, 0.5f, 0.05f))
+        // MOVE mode: touchOffset = 0.5 - 0.0 = 0.5
+        viewModel.onIntent(EditorIntent.TrackDragUpdate(TrackType.MAIN, 0.7f))
+        // newStart = 0.7 - 0.5 = 0.2, newEnd = 0.2 + 1.0 = 1.2 → clamped: start=0.0, end=1.0
+        // Actually: clipWidth = 1.0 - 0.0 = 1.0, newStart = (0.7-0.5).coerceIn(0, 1-1)=0.0
+        assertEquals(0f, state.mainStart, 0.001f)
+        assertEquals(1f, state.mainEnd, 0.001f)
+    }
+
+    @Test
+    fun `track drag update works for GAME track`() {
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.GAME, 0.0f, 0.05f))
+        viewModel.onIntent(EditorIntent.TrackDragUpdate(TrackType.GAME, 0.3f))
+        assertEquals(0.3f, state.gameStart, 0.001f)
+    }
+
+    @Test
+    fun `track drag update works for SUB track`() {
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.SUB, 1.0f, 0.05f))
+        viewModel.onIntent(EditorIntent.TrackDragUpdate(TrackType.SUB, 0.6f))
+        assertEquals(0.6f, state.subEnd, 0.001f)
+    }
+
+    // ── Track drag – end ─────────────────────────────────────────────
+
+    @Test
+    fun `track drag end resets drag state`() {
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.MAIN, 0.0f, 0.05f))
+        viewModel.onIntent(EditorIntent.TrackDragEnd(TrackType.MAIN))
+        assertFalse(state.isDragging)
+        assertNull(state.activeDragTrack)
+        assertNull(state.activeDragMode)
+    }
+
+    @Test
+    fun `track drag end saves undo snapshot`() {
         setStateWithDuration(10_000L)
-
-        viewModel.onIntent(EditorIntent.MainTrimDragEnd(0.1f, 0.9f))
-
-        assertEquals(0.1f, controller.mainTrimStart, 0.001f)
-        assertEquals(0.9f, controller.mainTrimEnd, 0.001f)
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.MAIN, 0.0f, 0.05f))
+        viewModel.onIntent(EditorIntent.TrackDragUpdate(TrackType.MAIN, 0.2f))
+        viewModel.onIntent(EditorIntent.TrackDragEnd(TrackType.MAIN))
         assertTrue(state.canUndo)
     }
 
     @Test
-    fun `game trim drag end saves snapshot and seeks`() {
+    fun `track drag end on MAIN applies trim to engine`() {
         setStateWithDuration(10_000L)
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.MAIN, 0.0f, 0.05f))
+        viewModel.onIntent(EditorIntent.TrackDragUpdate(TrackType.MAIN, 0.2f))
+        viewModel.onIntent(EditorIntent.TrackDragEnd(TrackType.MAIN))
+        assertEquals(0.2f, controller.mainTrimStart, 0.001f)
+    }
 
-        viewModel.onIntent(EditorIntent.GameTrimDragEnd(0.3f))
-
-        assertTrue(state.canUndo)
+    @Test
+    fun `track drag end on GAME seeks to game start`() {
+        setStateWithDuration(10_000L)
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.GAME, 0.0f, 0.05f))
+        viewModel.onIntent(EditorIntent.TrackDragUpdate(TrackType.GAME, 0.3f))
+        viewModel.onIntent(EditorIntent.TrackDragEnd(TrackType.GAME))
         assertEquals(3_000L, state.currentTimeMs)
     }
 
     @Test
-    fun `sub trim drag end saves snapshot only`() {
-        viewModel.onIntent(EditorIntent.SubTrimDragEnd)
-
+    fun `track drag end on SUB only saves snapshot`() {
+        setStateWithDuration(10_000L)
+        controller.calls.clear()
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.SUB, 1.0f, 0.05f))
+        viewModel.onIntent(EditorIntent.TrackDragUpdate(TrackType.SUB, 0.8f))
+        viewModel.onIntent(EditorIntent.TrackDragEnd(TrackType.SUB))
         assertTrue(state.canUndo)
+        // No seekTo call for subtitles
+        assertFalse(controller.calls.any { it.startsWith("seekTo") })
     }
 
     // ── Undo / redo ──────────────────────────────────────────────────
@@ -223,8 +304,7 @@ class EditorViewModelTest {
     @Test
     fun `undo restores previous trim state`() {
         setStateWithDuration(10_000L)
-
-        viewModel.onIntent(EditorIntent.MainTrimDragEnd(0.2f, 0.8f))
+        dragStartHandle(TrackType.MAIN, 0.2f)
         assertTrue(state.canUndo)
 
         viewModel.onIntent(EditorIntent.Undo)
@@ -238,13 +318,11 @@ class EditorViewModelTest {
     @Test
     fun `redo re-applies undone state`() {
         setStateWithDuration(10_000L)
-
-        viewModel.onIntent(EditorIntent.MainTrimDragEnd(0.2f, 0.8f))
+        dragStartHandle(TrackType.MAIN, 0.2f)
         viewModel.onIntent(EditorIntent.Undo)
         viewModel.onIntent(EditorIntent.Redo)
 
         assertEquals(0.2f, state.mainStart, 0.001f)
-        assertEquals(0.8f, state.mainEnd, 0.001f)
         assertTrue(state.canUndo)
         assertFalse(state.canRedo)
     }
@@ -269,11 +347,8 @@ class EditorViewModelTest {
     fun `polling syncs duration and position from controller`() {
         controller.duration = 20_000L
         controller.currentPosition = 5_000L
-
-        // Advance virtual time so the polling coroutine runs
         testDispatcher.scheduler.advanceTimeBy(50)
         testDispatcher.scheduler.runCurrent()
-
         assertEquals(20_000L, state.durationMs)
         assertEquals(5_000L, state.currentTimeMs)
     }
@@ -283,11 +358,8 @@ class EditorViewModelTest {
         setStateWithDuration(10_000L)
         viewModel.onIntent(EditorIntent.ScrubStart(0.5f))
         controller.currentPosition = 9_000L
-
         testDispatcher.scheduler.advanceTimeBy(50)
         testDispatcher.scheduler.runCurrent()
-
-        // Position should stay at scrub position, not controller's 9000
         assertEquals(5_000L, state.currentTimeMs)
     }
 
@@ -295,11 +367,8 @@ class EditorViewModelTest {
     fun `polling detects track presence`() {
         controller.gameplayPresent = true
         controller.subtitlesPresent = true
-
-        // Track info polls every 30 frames (~1s)
         testDispatcher.scheduler.advanceTimeBy(1_100)
         testDispatcher.scheduler.runCurrent()
-
         assertTrue(state.hasGameplay)
         assertTrue(state.hasSubs)
     }
@@ -309,17 +378,15 @@ class EditorViewModelTest {
     @Test
     fun `trimDurationMs computed correctly`() {
         setStateWithDuration(10_000L)
-        viewModel.onIntent(EditorIntent.UpdateMainStart(0.2f))
-        viewModel.onIntent(EditorIntent.UpdateMainEnd(0.8f))
-
+        dragStartHandle(TrackType.MAIN, 0.2f)
+        dragEndHandle(TrackType.MAIN, 0.8f)
         assertEquals(6_000L, state.trimDurationMs)
     }
 
     @Test
     fun `posInTrimMs clamps within trimmed range`() {
         setStateWithDuration(10_000L)
-        viewModel.onIntent(EditorIntent.UpdateMainStart(0.3f))
-
+        dragStartHandle(TrackType.MAIN, 0.3f)
         assertTrue(state.posInTrimMs >= 0)
     }
 
@@ -327,18 +394,11 @@ class EditorViewModelTest {
 
     @Test
     fun `cleanup pauses and resets position`() {
-        viewModel.onIntent(EditorIntent.TogglePlayPause)
-        controller.calls.clear()
-
-        // Trigger ViewModel cleanup by clearing its scope
-        // We verify through the controller that pause + seekTo(0) were called
-        // by creating a fresh ViewModel and letting it be garbage-collected
         val localController = FakePlaybackController()
         val localVm = createViewModel(localController)
         localVm.onIntent(EditorIntent.TogglePlayPause)
         localController.calls.clear()
 
-        // Use reflection to call protected onCleared()
         val method = ViewModel::class.java.getDeclaredMethod("onCleared")
         method.isAccessible = true
         method.invoke(localVm)
@@ -349,10 +409,6 @@ class EditorViewModelTest {
 
     // ── Helpers ──────────────────────────────────────────────────────
 
-    /**
-     * Syncs the controller's duration (and position) into the ViewModel state
-     * by advancing the test dispatcher so the polling coroutine runs.
-     */
     private fun setStateWithDuration(durationMs: Long) {
         controller.duration = durationMs
         testDispatcher.scheduler.advanceTimeBy(50)
@@ -363,4 +419,27 @@ class EditorViewModelTest {
         testDispatcher.scheduler.advanceTimeBy(50)
         testDispatcher.scheduler.runCurrent()
     }
+
+    /** Simulates dragging the start handle to a new fraction. */
+    private fun dragStartHandle(track: TrackType, targetFraction: Float) {
+        val (start, _) = currentTrackFractions(track)
+        viewModel.onIntent(EditorIntent.TrackDragStart(track, start, 0.05f))
+        viewModel.onIntent(EditorIntent.TrackDragUpdate(track, targetFraction))
+        viewModel.onIntent(EditorIntent.TrackDragEnd(track))
+    }
+
+    /** Simulates dragging the end handle to a new fraction. */
+    private fun dragEndHandle(track: TrackType, targetFraction: Float) {
+        val (_, end) = currentTrackFractions(track)
+        viewModel.onIntent(EditorIntent.TrackDragStart(track, end, 0.05f))
+        viewModel.onIntent(EditorIntent.TrackDragUpdate(track, targetFraction))
+        viewModel.onIntent(EditorIntent.TrackDragEnd(track))
+    }
+
+    private fun currentTrackFractions(track: TrackType): Pair<Float, Float> =
+        when (track) {
+            TrackType.MAIN -> state.mainStart to state.mainEnd
+            TrackType.GAME -> state.gameStart to state.gameEnd
+            TrackType.SUB -> state.subStart to state.subEnd
+        }
 }

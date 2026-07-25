@@ -43,9 +43,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -340,28 +337,28 @@ fun EditorScreen(
                     // Tracks (determine the height)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         TimelineTrack("MAIN VIDEO", projectTitle, Violet,
+                            track = com.example.clipstack.domain.editor.TrackType.MAIN,
                             startFraction = state.mainStart, endFraction = state.mainEnd,
+                            isDragging = state.isDragging && state.activeDragTrack == com.example.clipstack.domain.editor.TrackType.MAIN,
                             durationMs = state.durationMs,
-                            onStartChange = { onIntent(EditorIntent.UpdateMainStart(it)) },
-                            onEndChange = { onIntent(EditorIntent.UpdateMainEnd(it)) },
-                            onDragEnd = { s, e -> onIntent(EditorIntent.MainTrimDragEnd(s, e)) },
+                            onIntent = onIntent,
                         )
                         if (state.hasGameplay) {
                             TimelineTrack("GAMEPLAY", "Gameplay overlay", Green,
+                                track = com.example.clipstack.domain.editor.TrackType.GAME,
                                 startFraction = state.gameStart, endFraction = state.gameEnd,
+                                isDragging = state.isDragging && state.activeDragTrack == com.example.clipstack.domain.editor.TrackType.GAME,
                                 durationMs = state.durationMs,
-                                onStartChange = { onIntent(EditorIntent.UpdateGameStart(it)) },
-                                onEndChange = { onIntent(EditorIntent.UpdateGameEnd(it)) },
-                                onDragEnd = { s, _ -> onIntent(EditorIntent.GameTrimDragEnd(s)) },
+                                onIntent = onIntent,
                             )
                         }
                         if (state.hasSubs) {
                             TimelineTrack("SUBTITLES", "Text overlay", Amber,
+                                track = com.example.clipstack.domain.editor.TrackType.SUB,
                                 startFraction = state.subStart, endFraction = state.subEnd,
+                                isDragging = state.isDragging && state.activeDragTrack == com.example.clipstack.domain.editor.TrackType.SUB,
                                 durationMs = state.durationMs,
-                                onStartChange = { onIntent(EditorIntent.UpdateSubStart(it)) },
-                                onEndChange = { onIntent(EditorIntent.UpdateSubEnd(it)) },
-                                onDragEnd = { _, _ -> onIntent(EditorIntent.SubTrimDragEnd) },
+                                onIntent = onIntent,
                             )
                         }
                     }
@@ -428,23 +425,19 @@ private fun TimelineTrack(
     label: String,
     clipName: String,
     color: Color,
+    track: com.example.clipstack.domain.editor.TrackType,
     startFraction: Float,
     endFraction: Float,
+    isDragging: Boolean,
     durationMs: Long = 0L,
-    onStartChange: (Float) -> Unit,
-    onEndChange: (Float) -> Unit,
-    onDragEnd: (start: Float, end: Float) -> Unit,
+    onIntent: (EditorIntent) -> Unit,
 ) {
     val colors = LocalClipStackColors.current
-    val handleThreshold = 40f
-    var isDragging by remember { mutableStateOf(false) }
+    val handleThresholdPx = 40f
 
     // Keep references stable so pointerInput(Unit) always sees the latest values
-    val curStart by rememberUpdatedState(startFraction)
-    val curEnd by rememberUpdatedState(endFraction)
-    val curOnStart by rememberUpdatedState(onStartChange)
-    val curOnEnd by rememberUpdatedState(onEndChange)
-    val curOnDragEnd by rememberUpdatedState(onDragEnd)
+    val curTrack by rememberUpdatedState(track)
+    val curOnIntent by rememberUpdatedState(onIntent)
 
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(
@@ -471,45 +464,23 @@ private fun TimelineTrack(
                     .background(color.copy(alpha = 0.10f))
                     .pointerInput(Unit) {
                         val trackW = size.width.toFloat()
+                        val thresholdFraction = handleThresholdPx / trackW
+
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
-                            isDragging = true
-                            val touchX = down.position.x
-                            val startPx = trackW * curStart
-                            val endPx = trackW * curEnd
+                            val touchFraction = (down.position.x / trackW).coerceIn(0f, 1f)
 
-                            val distStart = kotlin.math.abs(touchX - startPx)
-                            val distEnd = kotlin.math.abs(touchX - endPx)
-                            val insideClip = touchX in startPx..endPx
+                            curOnIntent(
+                                EditorIntent.TrackDragStart(curTrack, touchFraction, thresholdFraction)
+                            )
 
-                            val mode = when {
-                                distStart < handleThreshold && distStart <= distEnd -> DragMode.START
-                                distEnd < handleThreshold && distEnd < distStart -> DragMode.END
-                                insideClip -> DragMode.MOVE
-                                else -> null
+                            drag(down.id) { change ->
+                                val frac = (change.position.x / trackW).coerceIn(0f, 1f)
+                                curOnIntent(EditorIntent.TrackDragUpdate(curTrack, frac))
+                                change.consume()
                             }
 
-                            if (mode != null) {
-                                val clipWidth = curEnd - curStart
-                                val touchOffset = touchX - startPx
-
-                                drag(down.id) { change ->
-                                    val frac = (change.position.x / trackW).coerceIn(0f, 1f)
-                                    when (mode) {
-                                        DragMode.START -> curOnStart(frac.coerceAtMost(curEnd - 0.03f))
-                                        DragMode.END -> curOnEnd(frac.coerceAtLeast(curStart + 0.03f))
-                                        DragMode.MOVE -> {
-                                            val newStart = ((change.position.x - touchOffset) / trackW)
-                                                .coerceIn(0f, 1f - clipWidth)
-                                            curOnStart(newStart)
-                                            curOnEnd(newStart + clipWidth)
-                                        }
-                                    }
-                                    change.consume()
-                                }
-                                curOnDragEnd(curStart, curEnd)
-                            }
-                            isDragging = false
+                            curOnIntent(EditorIntent.TrackDragEnd(curTrack))
                         }
                     },
             ) {
@@ -601,8 +572,6 @@ private fun TimelineTrack(
         }
     }
 }
-
-private enum class DragMode { START, END, MOVE }
 
 // ─── Bottom Toolbar Item ─────────────────────────────────────────────────────
 
