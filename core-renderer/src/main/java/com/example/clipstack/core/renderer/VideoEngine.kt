@@ -2,11 +2,17 @@ package com.example.clipstack.core.renderer
 
 import android.net.Uri
 import android.view.Surface
+import com.example.clipstack.domain.editor.PlaybackController
 
 /**
  * Interface for the core video rendering engine.
+ *
+ * Extends [PlaybackController] so that domain-layer use-cases can
+ * operate against the lighter abstraction without depending on
+ * surface / rendering details.
  */
-interface VideoEngine {
+interface VideoEngine : PlaybackController {
+    // Rendering surface
     fun attachSurface(surface: Surface, width: Int, height: Int)
     fun detachSurface()
     fun loadVideo(uri: Uri)
@@ -14,22 +20,18 @@ interface VideoEngine {
     fun renderFrame(timestampNs: Long)
     fun release()
 
-    // Playback control
-    fun play() {}
-    fun playFrom(positionMs: Long) {}
-    fun pause() {}
-    fun seekTo(positionMs: Long) {}
-    fun isPlaying(): Boolean = false
-    fun getCurrentPositionMs(): Long = 0L
-    fun getDurationMs(): Long = 0L
+    // PlaybackController defaults (overridden by concrete engines)
+    override fun play() {}
+    override fun playFrom(positionMs: Long) {}
+    override fun pause() {}
+    override fun seekTo(positionMs: Long) {}
+    override fun isPlaying(): Boolean = false
+    override fun getCurrentPositionMs(): Long = 0L
+    override fun getDurationMs(): Long = 0L
+    override fun setMainTrimFraction(start: Float, end: Float) {}
+    override fun hasGameplayVideo(): Boolean = false
+    override fun hasSubtitles(): Boolean = false
 
-    // Trim: fractions [0..1] of the full duration
-    fun setMainTrimFraction(start: Float, end: Float) {}
-
-    // Audio controls
+    // Audio (VideoEngine-only, not part of PlaybackController)
     fun setVolume(volume: Float) {}
-
-    // Track info
-    fun hasGameplayVideo(): Boolean = false
-    fun hasSubtitles(): Boolean = false
 }

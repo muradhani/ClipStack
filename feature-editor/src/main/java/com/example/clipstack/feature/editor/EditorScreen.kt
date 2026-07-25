@@ -41,12 +41,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -65,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.clipstack.common.ui.GLView
 import com.example.clipstack.common.ui.theme.Amber
 import com.example.clipstack.common.ui.theme.Cyan
@@ -72,15 +70,6 @@ import com.example.clipstack.common.ui.theme.Green
 import com.example.clipstack.common.ui.theme.LocalClipStackColors
 import com.example.clipstack.common.ui.theme.Violet
 import com.example.clipstack.core.renderer.VideoEngine
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-
-// Snapshot for undo/redo
-private data class EditorSnapshot(
-    val mainStart: Float, val mainEnd: Float,
-    val gameStart: Float, val gameEnd: Float,
-    val subStart: Float, val subEnd: Float,
-)
 
 @Composable
 fun EditorScreen(
@@ -94,102 +83,13 @@ fun EditorScreen(
     onAspectRatio: () -> Unit = {},
     previewAspectRatio: Float = 9f / 16f,
     projectTitle: String = "Project.mp4",
+    viewModel: EditorViewModel = viewModel(factory = EditorViewModel.factory(videoEngine)),
 ) {
+    val state by viewModel.uiState.collectAsState()
+    val onIntent = viewModel::onIntent
+
     val colors = LocalClipStackColors.current
     val editorBg = if (colors.isDark) Color(0xFF08080E) else Color(0xFFEAEAF4)
-
-    var isPlaying by remember { mutableStateOf(false) }
-    var progress by remember { mutableFloatStateOf(0f) }
-    var currentTimeMs by remember { mutableLongStateOf(0L) }
-    var durationMs by remember { mutableLongStateOf(0L) }
-    var isSeeking by remember { mutableStateOf(false) }
-
-    // Track trim positions (fractions 0..1 of total duration)
-    var mainStart by remember { mutableFloatStateOf(0.00f) }
-    var mainEnd by remember { mutableFloatStateOf(1.00f) }
-    var gameStart by remember { mutableFloatStateOf(0.00f) }
-    var gameEnd by remember { mutableFloatStateOf(1.00f) }
-    var subStart by remember { mutableFloatStateOf(0.00f) }
-    var subEnd by remember { mutableFloatStateOf(1.00f) }
-
-    // Track existence (polled from engine)
-    var hasGameplay by remember { mutableStateOf(false) }
-    var hasSubs by remember { mutableStateOf(false) }
-
-    // Undo/redo stacks
-    val undoStack = remember { mutableStateListOf<EditorSnapshot>() }
-    val redoStack = remember { mutableStateListOf<EditorSnapshot>() }
-    val canUndo = undoStack.isNotEmpty()
-    val canRedo = redoStack.isNotEmpty()
-
-    fun saveSnapshot() {
-        undoStack.add(EditorSnapshot(mainStart, mainEnd, gameStart, gameEnd, subStart, subEnd))
-        redoStack.clear()
-    }
-
-    fun undo() {
-        if (undoStack.isEmpty()) return
-        redoStack.add(EditorSnapshot(mainStart, mainEnd, gameStart, gameEnd, subStart, subEnd))
-        val snap = undoStack.removeLast()
-        mainStart = snap.mainStart; mainEnd = snap.mainEnd
-        gameStart = snap.gameStart; gameEnd = snap.gameEnd
-        subStart = snap.subStart; subEnd = snap.subEnd
-        videoEngine.setMainTrimFraction(mainStart, mainEnd)
-        val seekPos = (mainStart * durationMs).toLong()
-        videoEngine.seekTo(seekPos)
-        progress = if (durationMs > 0) seekPos.toFloat() / durationMs else 0f
-        currentTimeMs = seekPos
-    }
-
-    fun redo() {
-        if (redoStack.isEmpty()) return
-        undoStack.add(EditorSnapshot(mainStart, mainEnd, gameStart, gameEnd, subStart, subEnd))
-        val snap = redoStack.removeLast()
-        mainStart = snap.mainStart; mainEnd = snap.mainEnd
-        gameStart = snap.gameStart; gameEnd = snap.gameEnd
-        subStart = snap.subStart; subEnd = snap.subEnd
-        videoEngine.setMainTrimFraction(mainStart, mainEnd)
-        val seekPos = (mainStart * durationMs).toLong()
-        videoEngine.seekTo(seekPos)
-        progress = if (durationMs > 0) seekPos.toFloat() / durationMs else 0f
-        currentTimeMs = seekPos
-    }
-
-    // Stop audio & reset when leaving the editor screen
-    DisposableEffect(videoEngine) {
-        onDispose {
-            videoEngine.pause()
-            videoEngine.seekTo(0)
-        }
-    }
-
-    // Poll playback position (~30fps) for smooth cursor
-    LaunchedEffect(Unit) {
-        var frameCount = 0
-        while (isActive) {
-            if (!isSeeking) {
-                val dur = videoEngine.getDurationMs()
-                if (dur > 0) {
-                    durationMs = dur
-                    currentTimeMs = videoEngine.getCurrentPositionMs()
-                    progress = currentTimeMs.toFloat() / dur.toFloat()
-                }
-                isPlaying = videoEngine.isPlaying()
-            }
-            // Check track presence less often (every 30 polls)
-            if (++frameCount % 30 == 0) {
-                hasGameplay = videoEngine.hasGameplayVideo()
-                hasSubs = videoEngine.hasSubtitles()
-            }
-            delay(33) // ~30fps polling — smooth enough for cursor, minimal overhead
-        }
-    }
-
-    // Trimmed time helpers
-    val trimStartMs = (mainStart * durationMs).toLong()
-    val trimEndMs = (mainEnd * durationMs).toLong()
-    val trimDurationMs = (trimEndMs - trimStartMs).coerceAtLeast(1L)
-    val posInTrimMs = (currentTimeMs - trimStartMs).coerceIn(0L, trimDurationMs)
 
     Column(
         modifier = Modifier
@@ -224,11 +124,11 @@ fun EditorScreen(
                 overflow = TextOverflow.Ellipsis,
             )
 
-            CircleButton(size = 32.dp, color = colors.s2, onClick = { undo() }) {
-                Icon(Icons.Default.Undo, "Undo", tint = if (canUndo) colors.tx else colors.mu, modifier = Modifier.size(14.dp))
+            CircleButton(size = 32.dp, color = colors.s2, onClick = { onIntent(EditorIntent.Undo) }) {
+                Icon(Icons.Default.Undo, "Undo", tint = if (state.canUndo) colors.tx else colors.mu, modifier = Modifier.size(14.dp))
             }
-            CircleButton(size = 32.dp, color = colors.s2, onClick = { redo() }) {
-                Icon(Icons.Default.Redo, "Redo", tint = if (canRedo) colors.tx else colors.mu, modifier = Modifier.size(14.dp))
+            CircleButton(size = 32.dp, color = colors.s2, onClick = { onIntent(EditorIntent.Redo) }) {
+                Icon(Icons.Default.Redo, "Redo", tint = if (state.canRedo) colors.tx else colors.mu, modifier = Modifier.size(14.dp))
             }
 
             Surface(
@@ -270,13 +170,10 @@ fun EditorScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clickable {
-                            if (isPlaying) videoEngine.pause() else videoEngine.play()
-                            isPlaying = !isPlaying
-                        },
+                        .clickable { onIntent(EditorIntent.TogglePlayPause) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (!isPlaying) {
+                    if (!state.isPlaying) {
                         Surface(
                             shape = CircleShape,
                             color = Color.Black.copy(alpha = 0.45f),
@@ -309,7 +206,7 @@ fun EditorScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = formatTime(posInTrimMs),
+                    text = formatTime(state.posInTrimMs),
                     color = colors.mu,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
@@ -325,43 +222,22 @@ fun EditorScreen(
                         .pointerInput(Unit) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
-                                // Pause audio during scrub so it doesn't run ahead
-                                val wasPlaying = isPlaying
-                                if (wasPlaying) {
-                                    videoEngine.pause()
-                                    isPlaying = false
-                                }
-                                isSeeking = true
                                 val w = size.width.toFloat().coerceAtLeast(1f)
-                                progress = (down.position.x / w).coerceIn(0f, 1f)
-                                currentTimeMs = (progress * durationMs).toLong()
-                                videoEngine.seekTo(currentTimeMs)
+                                onIntent(EditorIntent.ScrubStart(down.position.x / w))
 
                                 try {
                                     drag(down.id) { change ->
-                                        progress = (change.position.x / w).coerceIn(0f, 1f)
-                                        currentTimeMs = (progress * durationMs).toLong()
-                                        videoEngine.seekTo(currentTimeMs)
+                                        onIntent(EditorIntent.ScrubUpdate(change.position.x / w))
                                         change.consume()
                                     }
                                 } finally {
-                                    // Always runs — even if drag() is cancelled.
-                                    // Keep isSeeking=true until after playFrom so
-                                    // the polling loop doesn't overwrite the slider.
-                                    val finalPos = currentTimeMs
-                                    if (wasPlaying) {
-                                        videoEngine.playFrom(finalPos)
-                                        isPlaying = true
-                                    } else {
-                                        videoEngine.seekTo(finalPos)
-                                    }
-                                    isSeeking = false
+                                    onIntent(EditorIntent.ScrubEnd)
                                 }
                             }
                         },
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    val clampedProgress = progress.coerceIn(0f, 1f)
+                    val clampedProgress = state.progress.coerceIn(0f, 1f)
                     val thumbSize = 12.dp
                     val thumbOffset = (maxWidth - thumbSize) * clampedProgress
 
@@ -407,7 +283,7 @@ fun EditorScreen(
 
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = formatTime(trimDurationMs),
+                    text = formatTime(state.trimDurationMs),
                     color = colors.mu,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
@@ -421,14 +297,7 @@ fun EditorScreen(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CircleButton(size = 36.dp, color = Color.Transparent, onClick = {
-                    val newPos = (currentTimeMs - 5000).coerceAtLeast(0)
-                    if (isPlaying) {
-                        videoEngine.playFrom(newPos)
-                    } else {
-                        videoEngine.seekTo(newPos)
-                    }
-                }) {
+                CircleButton(size = 36.dp, color = Color.Transparent, onClick = { onIntent(EditorIntent.SkipBack) }) {
                     Icon(Icons.Default.SkipPrevious, "Rewind", tint = colors.mu, modifier = Modifier.size(18.dp))
                 }
 
@@ -437,14 +306,11 @@ fun EditorScreen(
                 CircleButton(
                     size = 40.dp,
                     color = Violet,
-                    onClick = {
-                        if (isPlaying) videoEngine.pause() else videoEngine.play()
-                        isPlaying = !isPlaying
-                    },
+                    onClick = { onIntent(EditorIntent.TogglePlayPause) },
                 ) {
                     Icon(
-                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        if (isPlaying) "Pause" else "Play",
+                        if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        if (state.isPlaying) "Pause" else "Play",
                         tint = Color.White,
                         modifier = Modifier.size(18.dp),
                     )
@@ -452,14 +318,7 @@ fun EditorScreen(
 
                 Spacer(Modifier.width(24.dp))
 
-                CircleButton(size = 36.dp, color = Color.Transparent, onClick = {
-                    val newPos = (currentTimeMs + 5000).coerceAtMost(durationMs)
-                    if (isPlaying) {
-                        videoEngine.playFrom(newPos)
-                    } else {
-                        videoEngine.seekTo(newPos)
-                    }
-                }) {
+                CircleButton(size = 36.dp, color = Color.Transparent, onClick = { onIntent(EditorIntent.SkipForward) }) {
                     Icon(Icons.Default.SkipNext, "Forward", tint = colors.mu, modifier = Modifier.size(18.dp))
                 }
             }
@@ -467,7 +326,7 @@ fun EditorScreen(
 
         // ─── Timeline Card ───────────────────────────────────────────
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-            val clampedProg = progress.coerceIn(0f, 1f)
+            val clampedProg = state.progress.coerceIn(0f, 1f)
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = colors.s1,
@@ -481,41 +340,28 @@ fun EditorScreen(
                     // Tracks (determine the height)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         TimelineTrack("MAIN VIDEO", projectTitle, Violet,
-                            startFraction = mainStart, endFraction = mainEnd,
-                            durationMs = durationMs,
-                            onStartChange = { mainStart = it },
-                            onEndChange = { mainEnd = it },
-                            onDragEnd = { start, end ->
-                                saveSnapshot()
-                                videoEngine.setMainTrimFraction(start, end)
-                                val seekPos = (start * durationMs).toLong()
-                                videoEngine.seekTo(seekPos)
-                                progress = if (durationMs > 0) seekPos.toFloat() / durationMs else 0f
-                                currentTimeMs = seekPos
-                            },
+                            startFraction = state.mainStart, endFraction = state.mainEnd,
+                            durationMs = state.durationMs,
+                            onStartChange = { onIntent(EditorIntent.UpdateMainStart(it)) },
+                            onEndChange = { onIntent(EditorIntent.UpdateMainEnd(it)) },
+                            onDragEnd = { s, e -> onIntent(EditorIntent.MainTrimDragEnd(s, e)) },
                         )
-                        if (hasGameplay) {
+                        if (state.hasGameplay) {
                             TimelineTrack("GAMEPLAY", "Gameplay overlay", Green,
-                                startFraction = gameStart, endFraction = gameEnd,
-                                durationMs = durationMs,
-                                onStartChange = { gameStart = it },
-                                onEndChange = { gameEnd = it },
-                                onDragEnd = { start, _ ->
-                                    saveSnapshot()
-                                    val seekPos = (start * durationMs).toLong()
-                                    videoEngine.seekTo(seekPos)
-                                    progress = if (durationMs > 0) seekPos.toFloat() / durationMs else 0f
-                                    currentTimeMs = seekPos
-                                },
+                                startFraction = state.gameStart, endFraction = state.gameEnd,
+                                durationMs = state.durationMs,
+                                onStartChange = { onIntent(EditorIntent.UpdateGameStart(it)) },
+                                onEndChange = { onIntent(EditorIntent.UpdateGameEnd(it)) },
+                                onDragEnd = { s, _ -> onIntent(EditorIntent.GameTrimDragEnd(s)) },
                             )
                         }
-                        if (hasSubs) {
+                        if (state.hasSubs) {
                             TimelineTrack("SUBTITLES", "Text overlay", Amber,
-                                startFraction = subStart, endFraction = subEnd,
-                                durationMs = durationMs,
-                                onStartChange = { subStart = it },
-                                onEndChange = { subEnd = it },
-                                onDragEnd = { _, _ -> saveSnapshot() },
+                                startFraction = state.subStart, endFraction = state.subEnd,
+                                durationMs = state.durationMs,
+                                onStartChange = { onIntent(EditorIntent.UpdateSubStart(it)) },
+                                onEndChange = { onIntent(EditorIntent.UpdateSubEnd(it)) },
+                                onDragEnd = { _, _ -> onIntent(EditorIntent.SubTrimDragEnd) },
                             )
                         }
                     }
