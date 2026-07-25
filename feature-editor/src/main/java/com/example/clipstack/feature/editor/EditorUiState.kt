@@ -1,0 +1,37 @@
+package com.example.clipstack.feature.editor
+
+import com.example.clipstack.domain.editor.TrimSnapshot
+
+/**
+ * Single immutable state for the editor screen (MVI "Model").
+ */
+data class EditorUiState(
+    // Playback
+    val isPlaying: Boolean = false,
+    val progress: Float = 0f,
+    val currentTimeMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val isSeeking: Boolean = false,
+    // Trim positions (fractions 0..1)
+    val mainStart: Float = 0f,
+    val mainEnd: Float = 1f,
+    val gameStart: Float = 0f,
+    val gameEnd: Float = 1f,
+    val subStart: Float = 0f,
+    val subEnd: Float = 1f,
+    // Track existence
+    val hasGameplay: Boolean = false,
+    val hasSubs: Boolean = false,
+    // Undo / redo
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+) {
+    val trimStartMs: Long get() = (mainStart * durationMs).toLong()
+    val trimEndMs: Long get() = (mainEnd * durationMs).toLong()
+    val trimDurationMs: Long get() = (trimEndMs - trimStartMs).coerceAtLeast(1L)
+    val posInTrimMs: Long get() = (currentTimeMs - trimStartMs).coerceIn(0L, trimDurationMs)
+
+    fun toTrimSnapshot() = TrimSnapshot(
+        mainStart, mainEnd, gameStart, gameEnd, subStart, subEnd,
+    )
+}

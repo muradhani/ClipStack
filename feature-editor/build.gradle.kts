@@ -24,11 +24,15 @@ dependencies {
     implementation(project(":common-ui"))
     implementation(project(":core-renderer"))
     implementation(project(":domain"))
-    
+
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.core.ktx)
 
     // Vosk - on-device speech recognition from audio files (no microphone)
     implementation("com.alphacephei:vosk-android:0.3.47")
+
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
 }
 
 
