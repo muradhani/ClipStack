@@ -1,5 +1,7 @@
 package com.example.clipstack.feature.editor
 
+import com.example.clipstack.domain.editor.DragMode
+import com.example.clipstack.domain.editor.TrackType
 import com.example.clipstack.domain.editor.TrimSnapshot
 
 /**
@@ -25,6 +27,10 @@ data class EditorUiState(
     // Undo / redo
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
+    // Track drag session
+    val isDragging: Boolean = false,
+    val activeDragTrack: TrackType? = null,
+    val activeDragMode: DragMode? = null,
 ) {
     val trimStartMs: Long get() = (mainStart * durationMs).toLong()
     val trimEndMs: Long get() = (mainEnd * durationMs).toLong()

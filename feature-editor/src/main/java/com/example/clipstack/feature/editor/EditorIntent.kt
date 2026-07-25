@@ -1,5 +1,7 @@
 package com.example.clipstack.feature.editor
 
+import com.example.clipstack.domain.editor.TrackType
+
 /**
  * All user actions the editor screen can emit (MVI "Intent").
  */
@@ -18,18 +20,17 @@ sealed interface EditorIntent {
     data object Undo : EditorIntent
     data object Redo : EditorIntent
 
-    // Main-video trim
-    data class UpdateMainStart(val fraction: Float) : EditorIntent
-    data class UpdateMainEnd(val fraction: Float) : EditorIntent
-    data class MainTrimDragEnd(val start: Float, val end: Float) : EditorIntent
+    // Timeline-track drag gestures (replaces per-track UpdateStart/End/DragEnd)
+    data class TrackDragStart(
+        val track: TrackType,
+        val touchFraction: Float,
+        val thresholdFraction: Float,
+    ) : EditorIntent
 
-    // Gameplay trim
-    data class UpdateGameStart(val fraction: Float) : EditorIntent
-    data class UpdateGameEnd(val fraction: Float) : EditorIntent
-    data class GameTrimDragEnd(val start: Float) : EditorIntent
+    data class TrackDragUpdate(
+        val track: TrackType,
+        val dragFraction: Float,
+    ) : EditorIntent
 
-    // Subtitle trim
-    data class UpdateSubStart(val fraction: Float) : EditorIntent
-    data class UpdateSubEnd(val fraction: Float) : EditorIntent
-    data object SubTrimDragEnd : EditorIntent
+    data class TrackDragEnd(val track: TrackType) : EditorIntent
 }
