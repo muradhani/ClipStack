@@ -150,6 +150,14 @@ class VideoDecoder(
 
     fun seekTo(positionUs: Long) {
         synchronized(codecLock) {
+            // Already at (or very near) the target — just update, no flush needed.
+            // This avoids an expensive re-decode from the nearest keyframe when
+            // resuming playback right after scrubbing.
+            if (!isEos && lastPtsUs >= 0
+                && kotlin.math.abs(positionUs - lastPtsUs) < 100_000L) {
+                targetTimeUs = positionUs
+                return
+            }
             // For small forward seeks while actively decoding, just advance the
             // target instead of flushing — avoids the expensive codec flush that
             // causes the preview to freeze during rapid scrubbing.

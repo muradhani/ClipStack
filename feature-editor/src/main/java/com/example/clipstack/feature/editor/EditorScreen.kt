@@ -345,14 +345,17 @@ fun EditorScreen(
                                         change.consume()
                                     }
                                 } finally {
-                                    // Always runs — even if drag() is cancelled
+                                    // Always runs — even if drag() is cancelled.
+                                    // Keep isSeeking=true until after playFrom so
+                                    // the polling loop doesn't overwrite the slider.
                                     val finalPos = currentTimeMs
-                                    videoEngine.seekTo(finalPos)
-                                    isSeeking = false
                                     if (wasPlaying) {
                                         videoEngine.playFrom(finalPos)
                                         isPlaying = true
+                                    } else {
+                                        videoEngine.seekTo(finalPos)
                                     }
+                                    isSeeking = false
                                 }
                             }
                         },
