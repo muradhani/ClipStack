@@ -27,9 +27,6 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     @Volatile
     private var glReady = false
 
-    @Volatile
-    private var _isPlaying = false
-
     // Output aspect ratio as width/height fraction (e.g. 9f/16f for portrait)
     @Volatile
     private var outputAspectW = 9f
@@ -79,19 +76,25 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
 
     // ─── Playback Control ─────────────────────────────────────────
     //
-    // State model:
-    //   _positionMs        – "where we are" when not actively playing
-    //   _isPlaying         – whether audio/video should be advancing
-    //   pendingVideoSeekUs – pending seek for the video decoder (consumed by onDrawFrame)
-    //   _audioStarted      – whether audio MediaPlayer.start() has been called after last seek
+    // Position tracking uses wall-clock time, NOT audioPlayer.currentPosition.
+    // MediaPlayer.currentPosition is notoriously unreliable after seekTo() on
+    // many devices — it can return stale values for hundreds of milliseconds.
+    // Wall-clock tracking is deterministic and never jumps to wrong positions.
     //
-    // Position source of truth:
-    //   Paused / seeking:  _positionMs
-    //   Playing:           audioPlayer.currentPosition (once _audioStarted is true)
+    // State model:
+    //   _positionMs         – "where we are" when paused or seeking
+    //   _isPlaying          – whether audio/video should be advancing
+    //   _playbackOriginMs   – position at which current playback started
+    //   _playbackOriginNano – System.nanoTime() when current playback started
+    //   pendingVideoSeekUs  – pending seek for the video decoder (consumed by onDrawFrame)
+    //   _audioStarted       – whether audio MediaPlayer.start() has been called
 
     @Volatile private var _positionMs = 0L
+    @Volatile private var _isPlaying = false
     @Volatile private var _audioStarted = false
     @Volatile private var pendingVideoSeekUs = Long.MIN_VALUE
+    @Volatile private var _playbackOriginMs = 0L
+    @Volatile private var _playbackOriginNano = 0L
 
     override fun play() {
         // Resume from the current stored position
@@ -111,43 +114,63 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         startPlaybackAt(positionMs)
     }
 
+    // Fallback: starts audio if OnSeekCompleteListener doesn't fire
+    // (e.g., player already at the target position)
+    private var audioStartRunnable: Runnable? = null
+
     private fun startPlaybackAt(positionMs: Long) {
+        // Cancel any pending audio start from a previous call
+        audioStartRunnable?.let { mainHandler.removeCallbacks(it) }
+
         _positionMs = positionMs
         _audioStarted = false
         _isPlaying = true
         pendingVideoSeekUs = positionMs * 1000L
+        // Start the wall-clock tracker — getCurrentPositionMs uses this
+        _playbackOriginMs = positionMs
+        _playbackOriginNano = System.nanoTime()
 
-        try {
-            audioPlayer?.setOnSeekCompleteListener { mp ->
-                mp.setOnSeekCompleteListener(null)
-                if (_isPlaying) {
-                    try { mp.start() } catch (_: Exception) {}
-                    try {
-                        bgMusicPlayer?.seekTo(positionMs.toInt())
-                        bgMusicPlayer?.start()
-                    } catch (_: Exception) {}
-                    _audioStarted = true
-                }
+        val ap = audioPlayer ?: return
+
+        // Shared logic: actually start the audio
+        val doStart: () -> Unit = {
+            if (_isPlaying && !_audioStarted) {
+                try { ap.start() } catch (_: Exception) {}
+                try {
+                    bgMusicPlayer?.seekTo(positionMs.toInt())
+                    bgMusicPlayer?.start()
+                } catch (_: Exception) {}
+                _audioStarted = true
             }
-            audioPlayer?.seekTo(positionMs.toInt())
-        } catch (_: Exception) {
-            try { audioPlayer?.start() } catch (_: Exception) {}
-            try { bgMusicPlayer?.seekTo(positionMs.toInt()); bgMusicPlayer?.start() } catch (_: Exception) {}
-            _audioStarted = true
         }
+
+        // Listener fires after seekTo completes → start audio
+        ap.setOnSeekCompleteListener { mp ->
+            mp.setOnSeekCompleteListener(null)
+            audioStartRunnable?.let { mainHandler.removeCallbacks(it) }
+            doStart()
+        }
+        ap.seekTo(positionMs.toInt())
+
+        // Fallback: if listener doesn't fire within 100ms (player already
+        // at position), start anyway. Video position is wall-clock based
+        // so the tiny delay is invisible.
+        val fallback = Runnable { doStart() }
+        audioStartRunnable = fallback
+        mainHandler.postDelayed(fallback, 100)
     }
 
     override fun pause() {
-        val wasPlaying = _isPlaying
-        _isPlaying = false
-        // Snapshot position BEFORE pausing, while currentPosition is valid
-        if (wasPlaying && _audioStarted) {
-            val audioPos = try { audioPlayer?.currentPosition?.toLong() } catch (_: Exception) { null }
-            if (audioPos != null && audioPos > 0) {
-                _positionMs = audioPos
-            }
+        audioStartRunnable?.let { mainHandler.removeCallbacks(it) }
+        if (_isPlaying && _playbackOriginNano > 0) {
+            // Snapshot position from the wall-clock tracker
+            val elapsed = (System.nanoTime() - _playbackOriginNano) / 1_000_000
+            _positionMs = (_playbackOriginMs + elapsed).coerceAtMost(getDurationMs())
         }
+        _isPlaying = false
         _audioStarted = false
+        _playbackOriginNano = 0
+        try { audioPlayer?.setOnSeekCompleteListener(null) } catch (_: Exception) {}
         try { audioPlayer?.pause() } catch (_: Exception) {}
         try { bgMusicPlayer?.pause() } catch (_: Exception) {}
     }
@@ -155,16 +178,19 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     override fun seekTo(positionMs: Long) {
         _positionMs = positionMs
         pendingVideoSeekUs = positionMs * 1000L
+        // Also seek audio player so it's in sync when playback resumes.
+        // This is silent — the player is paused during scrubbing.
+        if (!_isPlaying) {
+            try { audioPlayer?.seekTo(positionMs.toInt()) } catch (_: Exception) {}
+        }
     }
 
     override fun isPlaying(): Boolean = _isPlaying
 
     override fun getCurrentPositionMs(): Long {
-        if (_isPlaying && _audioStarted) {
-            return try {
-                val pos = audioPlayer?.currentPosition?.toLong() ?: _positionMs
-                if (pos >= 0) pos else _positionMs
-            } catch (_: Exception) { _positionMs }
+        if (_isPlaying && _playbackOriginNano > 0) {
+            val elapsed = (System.nanoTime() - _playbackOriginNano) / 1_000_000
+            return (_playbackOriginMs + elapsed).coerceAtMost(getDurationMs())
         }
         return _positionMs
     }
@@ -198,6 +224,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
                     prepare()
                     setOnCompletionListener {
                         _isPlaying = false
+                        _playbackOriginNano = 0
                     }
                 }
             } catch (e: Exception) {
@@ -264,13 +291,14 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         val currentMs = getCurrentPositionMs()
 
         // Auto-stop at trim end
-        if (_isPlaying && _audioStarted) {
+        if (_isPlaying && _playbackOriginNano > 0) {
             val dur = getDurationMs()
             if (dur > 0) {
                 val trimEndMs = (mainTrimEndFrac * dur).toLong()
                 if (currentMs >= trimEndMs) {
                     _isPlaying = false
                     _audioStarted = false
+                    _playbackOriginNano = 0
                     _positionMs = trimEndMs
                     try { audioPlayer?.pause() } catch (_: Exception) {}
                     try { bgMusicPlayer?.pause() } catch (_: Exception) {}
