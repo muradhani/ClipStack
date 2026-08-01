@@ -24,13 +24,17 @@ interface VideoEngine : PlaybackController {
     override fun play() {}
     override fun playFrom(positionMs: Long) {}
     override fun pause() {}
-    override fun seekTo(positionMs: Long) {}
+    override fun seekTo(positionMs: Long, videoOnly: Boolean) {}
     override fun isPlaying(): Boolean = false
     override fun getCurrentPositionMs(): Long = 0L
     override fun getDurationMs(): Long = 0L
     override fun setMainTrimFraction(start: Float, end: Float) {}
+    override fun getOutputAspectRatio(): Pair<Float, Float>
+    override fun setOutputAspectRatio(width: Float, height: Float)
     override fun hasGameplayVideo(): Boolean = false
     override fun hasSubtitles(): Boolean = false
+
+    override fun syncPlaybackWithAudio() {}
 
     // Audio (VideoEngine-only, not part of PlaybackController)
     fun setVolume(volume: Float) {}

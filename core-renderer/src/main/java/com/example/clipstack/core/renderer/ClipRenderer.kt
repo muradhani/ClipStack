@@ -22,7 +22,7 @@ class ClipRenderer(
     private var decoder: VideoDecoder? = null
     private val oesRenderer = OesRenderer()
     private var textureId: Int = 0
-    private val stMatrix = FloatArray(16)
+    private val stMatrix = FloatArray(16).apply { android.opengl.Matrix.setIdentityM(this, 0) }
 
     var videoWidth = 0
         private set

@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MusicNote
@@ -41,8 +42,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,6 +57,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -59,6 +65,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.clipstack.common.ui.GLView
 import com.example.clipstack.common.ui.theme.Amber
@@ -78,12 +86,49 @@ fun EditorScreen(
     onSubtitles: () -> Unit,
     onAudio: () -> Unit = {},
     onAspectRatio: () -> Unit = {},
-    previewAspectRatio: Float = 9f / 16f,
     projectTitle: String = "Project.mp4",
     viewModel: EditorViewModel = viewModel(factory = EditorViewModel.factory(videoEngine)),
 ) {
     val state by viewModel.uiState.collectAsState()
     val onIntent = viewModel::onIntent
+
+    // Lifecycle handling: pause engine when navigating away, resume when returning
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val currentIsPlaying by rememberUpdatedState(state.isPlaying)
+    var wasPlayingBeforePause by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (currentIsPlaying) {
+                        wasPlayingBeforePause = true
+                        videoEngine.pause()
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    // Refresh state from engine
+                    onIntent(EditorIntent.UpdateAspectRatio(0f, 0f))
+                    videoEngine.syncPlaybackWithAudio()
+
+                    if (wasPlayingBeforePause) {
+                        videoEngine.play()
+                        wasPlayingBeforePause = false
+                    }
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // Refresh state when returning to screen (e.g. from Aspect Ratio screen)
+    LaunchedEffect(Unit) {
+        onIntent(EditorIntent.UpdateAspectRatio(0f, 0f)) // Trigger a refresh from engine
+    }
 
     val colors = LocalClipStackColors.current
     val editorBg = if (colors.isDark) Color(0xFF08080E) else Color(0xFFEAEAF4)
@@ -143,7 +188,7 @@ fun EditorScreen(
             }
         }
 
-        // ─── 9:16 Preview (fills remaining space) ────────────────────
+        // ─── Aspect Ratio Preview (fills remaining space) ───────────────────
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -154,7 +199,7 @@ fun EditorScreen(
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .aspectRatio(previewAspectRatio)
+                    .aspectRatio(state.aspectRatio)
                     .clip(RoundedCornerShape(18.dp))
                     .background(Color.Black),
             ) {
@@ -187,6 +232,44 @@ fun EditorScreen(
                                 )
                             }
                         }
+                    }
+                }
+
+                // Floating Aspect Ratio Button
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp),
+                    shape = RoundedCornerShape(50),
+                    color = Color.Black.copy(alpha = 0.5f),
+                    onClick = onAspectRatio,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.AspectRatio,
+                            "Aspect Ratio",
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        val ratioLabel = when {
+                            kotlin.math.abs(state.aspectRatio - 9f/16f) < 0.05f -> "9:16"
+                            kotlin.math.abs(state.aspectRatio - 16f/9f) < 0.05f -> "16:9"
+                            kotlin.math.abs(state.aspectRatio - 1f) < 0.05f -> "1:1"
+                            kotlin.math.abs(state.aspectRatio - 4f/5f) < 0.05f -> "4:5"
+                            kotlin.math.abs(state.aspectRatio - 21f/9f) < 0.05f -> "21:9"
+                            kotlin.math.abs(state.aspectRatio - 4f/3f) < 0.05f -> "4:3"
+                            else -> "Custom"
+                        }
+                        Text(
+                            text = ratioLabel,
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }

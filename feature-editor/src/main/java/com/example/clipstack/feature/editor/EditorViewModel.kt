@@ -39,6 +39,12 @@ class EditorViewModel(
 
     init {
         startPlaybackPolling()
+        initializeState()
+    }
+
+    private fun initializeState() {
+        val (w, h) = playbackController.getOutputAspectRatio()
+        reduce { copy(aspectRatio = w / h) }
     }
 
     // ── Single intent entry-point ────────────────────────────────────
@@ -50,6 +56,8 @@ class EditorViewModel(
             EditorIntent.SkipForward     -> handleSkipForward()
             EditorIntent.Undo            -> handleUndo()
             EditorIntent.Redo            -> handleRedo()
+
+            is EditorIntent.UpdateAspectRatio -> handleUpdateAspectRatio(intent.width, intent.height)
 
             is EditorIntent.ScrubStart   -> handleScrubStart(intent.fraction)
             is EditorIntent.ScrubUpdate  -> handleScrubUpdate(intent.fraction)
@@ -83,11 +91,23 @@ class EditorViewModel(
                         reduce { copy(isPlaying = playbackController.isPlaying()) }
                     }
                 }
-                if (++frameCount % 30 == 0) {
+                // Poll engine state frequently (every 10 frames / ~330ms)
+                if (++frameCount % 10 == 0) {
+                    val (w, h) = playbackController.getOutputAspectRatio()
+                    val hasGame = playbackController.hasGameplayVideo()
+                    val hasSubs = playbackController.hasSubtitles()
+                    
                     reduce {
-                        copy(
-                            hasGameplay = playbackController.hasGameplayVideo(),
-                            hasSubs = playbackController.hasSubtitles(),
+                        var nextState = this
+                        if (w > 0 && h > 0) {
+                            val engineRatio = w / h
+                            if (kotlin.math.abs(aspectRatio - engineRatio) > 0.01f) {
+                                nextState = nextState.copy(aspectRatio = engineRatio)
+                            }
+                        }
+                        nextState.copy(
+                            hasGameplay = hasGame,
+                            hasSubs = hasSubs
                         )
                     }
                 }
@@ -167,6 +187,19 @@ class EditorViewModel(
                 progress = result.progress,
                 currentTimeMs = result.positionMs,
             )
+        }
+    }
+
+    private fun handleUpdateAspectRatio(width: Float, height: Float) {
+        if (width > 0 && height > 0) {
+            playbackController.setOutputAspectRatio(width, height)
+            reduce { copy(aspectRatio = width / height) }
+        } else {
+            // Refresh from engine
+            val (w, h) = playbackController.getOutputAspectRatio()
+            if (w > 0 && h > 0) {
+                reduce { copy(aspectRatio = w / h) }
+            }
         }
     }
 

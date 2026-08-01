@@ -126,18 +126,25 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         _audioStarted = false
         _isPlaying = true
         pendingVideoSeekUs = positionMs * 1000L
-        // Start the wall-clock tracker — getCurrentPositionMs uses this
+        
+        // Reset wall-clock tracking — will be re-anchored in doStart
         _playbackOriginMs = positionMs
-        _playbackOriginNano = System.nanoTime()
+        _playbackOriginNano = 0L
 
         val ap = audioPlayer ?: return
 
         // Shared logic: actually start the audio
         val doStart: () -> Unit = {
             if (_isPlaying && !_audioStarted) {
-                try { ap.start() } catch (_: Exception) {}
                 try {
-                    bgMusicPlayer?.seekTo(positionMs.toInt())
+                    // Anchor wall-clock tracking to EXACTLY when audio starts.
+                    // Use the ACTUAL position of the player after seek completes.
+                    val actualPos = ap.currentPosition.toLong()
+                    _playbackOriginMs = actualPos
+                    _playbackOriginNano = System.nanoTime()
+                    
+                    ap.start()
+                    bgMusicPlayer?.seekTo(actualPos.toInt())
                     bgMusicPlayer?.start()
                 } catch (_: Exception) {}
                 _audioStarted = true
@@ -175,12 +182,12 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         try { bgMusicPlayer?.pause() } catch (_: Exception) {}
     }
 
-    override fun seekTo(positionMs: Long) {
+    override fun seekTo(positionMs: Long, videoOnly: Boolean) {
         _positionMs = positionMs
         pendingVideoSeekUs = positionMs * 1000L
         // Also seek audio player so it's in sync when playback resumes.
         // This is silent — the player is paused during scrubbing.
-        if (!_isPlaying) {
+        if (!_isPlaying && !videoOnly) {
             try { audioPlayer?.seekTo(positionMs.toInt()) } catch (_: Exception) {}
         }
     }
@@ -272,13 +279,23 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
 
     override fun onSurfaceChanged(width: Int, height: Int) {
         GLES30.glViewport(0, 0, width, height)
+        // Ensure A/V sync is restored after surface recreation
+        syncPlaybackWithAudio()
     }
+
+    private var frameSyncCount = 0
 
     override fun onDrawFrame() {
         GLES30.glClearColor(0f, 0f, 0f, 1.0f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
 
+        // Force matrix recalculation every frame to stay perfectly synced with UI resizes
         calculateMatrices()
+
+        // Periodic A/V sync check (every 30 frames) to prevent drift
+        if (_isPlaying && ++frameSyncCount % 30 == 0) {
+            syncPlaybackWithAudio()
+        }
 
         // Process pending video seek (coalesces multiple scrub events into one per frame)
         val seekTarget = pendingVideoSeekUs
@@ -320,47 +337,68 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     }
 
     private fun calculateMatrices() {
-        Matrix.setIdentityM(mainMatrix, 0)
-        Matrix.setIdentityM(gameplayMatrix, 0)
+        if (width <= 0 || height <= 0) return
+
+        // 1. Calculate the Project-to-Surface "Composition Matrix"
+        //    This fits our Virtual Canvas (e.g. 16:9) into the Physical Surface (e.g. 9:16).
+        //    This ensures the video always has the correct shape during resizes.
+        val compositionMatrix = FloatArray(16)
+        Matrix.setIdentityM(compositionMatrix, 0)
+        
+        val viewAspect = width.toFloat() / height
+        val projectAspect = outputAspectW / outputAspectH
+        
+        if (projectAspect > viewAspect) {
+            // Virtual canvas wider than surface -> Letterbox (shrink height)
+            Matrix.scaleM(compositionMatrix, 0, 1f, viewAspect / projectAspect, 1f)
+        } else if (projectAspect < viewAspect) {
+            // Virtual canvas taller than surface -> Pillarbox (shrink width)
+            Matrix.scaleM(compositionMatrix, 0, projectAspect / viewAspect, 1f, 1f)
+        }
+
+        // 2. Initialize Layout Matrices (on a virtual 1:1 square canvas)
+        val mainLayoutMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
+        val gameLayoutMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
 
         when (timeline.layout) {
-            LayoutType.FULL_SCREEN -> { /* main full */ }
+            LayoutType.FULL_SCREEN -> { /* identity */ }
             LayoutType.TOP_BOTTOM -> {
-                Matrix.translateM(mainMatrix, 0, 0f, 0.5f, 0f)
-                Matrix.scaleM(mainMatrix, 0, 1f, 0.5f, 1f)
-                Matrix.translateM(gameplayMatrix, 0, 0f, -0.5f, 0f)
-                Matrix.scaleM(gameplayMatrix, 0, 1f, 0.5f, 1f)
+                Matrix.translateM(mainLayoutMatrix, 0, 0f, 0.5f, 0f)
+                Matrix.scaleM(mainLayoutMatrix, 0, 1f, 0.5f, 1f)
+                Matrix.translateM(gameLayoutMatrix, 0, 0f, -0.5f, 0f)
+                Matrix.scaleM(gameLayoutMatrix, 0, 1f, 0.5f, 1f)
             }
             LayoutType.LEFT_RIGHT -> {
-                Matrix.translateM(mainMatrix, 0, -0.5f, 0f, 0f)
-                Matrix.scaleM(mainMatrix, 0, 0.5f, 1f, 1f)
-                Matrix.translateM(gameplayMatrix, 0, 0.5f, 0f, 0f)
-                Matrix.scaleM(gameplayMatrix, 0, 0.5f, 1f, 1f)
+                Matrix.translateM(mainLayoutMatrix, 0, -0.5f, 0f, 0f)
+                Matrix.scaleM(mainLayoutMatrix, 0, 0.5f, 1f, 1f)
+                Matrix.translateM(gameLayoutMatrix, 0, 0.5f, 0f, 0f)
+                Matrix.scaleM(gameLayoutMatrix, 0, 0.5f, 1f, 1f)
             }
             LayoutType.PICTURE_IN_PICTURE -> {
-                Matrix.translateM(gameplayMatrix, 0, 0.6f, -0.6f, 0f)
-                Matrix.scaleM(gameplayMatrix, 0, 0.3f, 0.3f, 1f)
+                Matrix.translateM(gameLayoutMatrix, 0, 0.6f, -0.6f, 0f)
+                Matrix.scaleM(gameLayoutMatrix, 0, 0.3f, 0.3f, 1f)
             }
         }
 
-        // Aspect-ratio correction: fit video inside its region without stretching
-        if (width > 0 && height > 0) {
-            val viewAspect = width.toFloat() / height
-            val mainRegionAspect = when (timeline.layout) {
-                LayoutType.TOP_BOTTOM -> viewAspect * 2f      // full width × half height
-                LayoutType.LEFT_RIGHT -> viewAspect / 2f      // half width × full height
-                else -> viewAspect
-            }
-            val gameRegionAspect = when (timeline.layout) {
-                LayoutType.TOP_BOTTOM -> viewAspect * 2f
-                LayoutType.LEFT_RIGHT -> viewAspect / 2f
-                LayoutType.PICTURE_IN_PICTURE -> viewAspect   // PIP is scaled uniformly
-                else -> viewAspect
-            }
-
-            mainRenderer?.let { applyAspectFit(mainMatrix, it.videoWidth, it.videoHeight, mainRegionAspect) }
-            gameplayRenderer?.let { applyAspectFit(gameplayMatrix, it.videoWidth, it.videoHeight, gameRegionAspect) }
+        // 3. Aspect-fit videos inside their layout regions (relative to PROJECT ASPECT)
+        val mainRegionAspect = when (timeline.layout) {
+            LayoutType.TOP_BOTTOM -> projectAspect * 2f
+            LayoutType.LEFT_RIGHT -> projectAspect / 2f
+            else -> projectAspect
         }
+        val gameRegionAspect = when (timeline.layout) {
+            LayoutType.TOP_BOTTOM -> projectAspect * 2f
+            LayoutType.LEFT_RIGHT -> projectAspect / 2f
+            LayoutType.PICTURE_IN_PICTURE -> projectAspect
+            else -> projectAspect
+        }
+
+        mainRenderer?.let { applyAspectFit(mainLayoutMatrix, it.videoWidth, it.videoHeight, mainRegionAspect) }
+        gameplayRenderer?.let { applyAspectFit(gameLayoutMatrix, it.videoWidth, it.videoHeight, gameRegionAspect) }
+
+        // 4. Combine: FinalMatrix = Composition * Layout
+        Matrix.multiplyMM(mainMatrix, 0, compositionMatrix, 0, mainLayoutMatrix, 0)
+        Matrix.multiplyMM(gameplayMatrix, 0, compositionMatrix, 0, gameLayoutMatrix, 0)
     }
 
     /** Scales the model matrix so the video fits inside its region without stretching. */
@@ -378,11 +416,9 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
 
     override fun onSurfaceDestroyed() {
         glReady = false
-        mainRenderer?.release()
-        gameplayRenderer?.release()
-        subtitleRenderer.release()
-        mainRenderer = null
-        gameplayRenderer = null
+        // DO NOT release renderers here!
+        // We want them to persist across surface changes (resizes, navigation)
+        // so that decoders don't restart and cause a black screen.
     }
 
     override fun release() {
@@ -391,6 +427,13 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
             audioPlayer = null
             bgMusicPlayer?.release()
             bgMusicPlayer = null
+        }
+        runOnGLThread {
+            mainRenderer?.release()
+            gameplayRenderer?.release()
+            subtitleRenderer.release()
+            mainRenderer = null
+            gameplayRenderer = null
         }
         super.release()
     }
@@ -409,12 +452,29 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
 
     // ─── Aspect Ratio ────────────────────────────────────────────
 
-    fun setOutputAspectRatio(widthRatio: Float, heightRatio: Float) {
-        outputAspectW = widthRatio
-        outputAspectH = heightRatio
+    override fun setOutputAspectRatio(width: Float, height: Float) {
+        outputAspectW = width
+        outputAspectH = height
+        // Recalculate matrices on next frame and force a re-render
+        runOnGLThread { 
+            calculateMatrices()
+            renderFrame() // Force immediate redraw while paused
+        }
     }
 
-    fun getOutputAspectRatio(): Pair<Float, Float> = outputAspectW to outputAspectH
+    override fun getOutputAspectRatio(): Pair<Float, Float> = outputAspectW to outputAspectH
+
+    override fun syncPlaybackWithAudio() {
+        val ap = audioPlayer ?: return
+        if (_isPlaying && _playbackOriginNano > 0) {
+            // Re-anchor the wall-clock tracker to the actual audio position.
+            // This corrects drift caused by GL thread stalls during surface changes.
+            val audioPos = try { ap.currentPosition.toLong() } catch (_: Exception) { _positionMs }
+            _playbackOriginMs = audioPos
+            _playbackOriginNano = System.nanoTime()
+            pendingVideoSeekUs = audioPos * 1000L
+        }
+    }
 
     // ─── Background Music ────────────────────────────────────────
 

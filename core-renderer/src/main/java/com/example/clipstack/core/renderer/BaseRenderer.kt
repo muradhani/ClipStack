@@ -20,8 +20,19 @@ abstract class BaseRenderer : VideoEngine {
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var surfaceReady = false
 
+    @Volatile
     protected var width: Int = 0
+    @Volatile
     protected var height: Int = 0
+
+    @Volatile
+    private var aspectRatio = 16f to 9f
+
+    override fun getOutputAspectRatio(): Pair<Float, Float> = aspectRatio
+
+    override fun setOutputAspectRatio(width: Float, height: Float) {
+        aspectRatio = width to height
+    }
 
     override fun attachSurface(surface: Surface, width: Int, height: Int) {
         this.width = width
