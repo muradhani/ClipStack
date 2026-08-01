@@ -25,7 +25,8 @@ class ScrubTimelineUseCase(private val controller: PlaybackController) {
     fun onUpdate(fraction: Float, durationMs: Long): ScrubPosition {
         val clamped = fraction.coerceIn(0f, 1f)
         val positionMs = (clamped * durationMs).toLong()
-        controller.seekTo(positionMs)
+        // Video-only seek during active dragging for performance
+        controller.seekTo(positionMs, videoOnly = true)
         return ScrubPosition(positionMs, clamped)
     }
 
@@ -38,7 +39,8 @@ class ScrubTimelineUseCase(private val controller: PlaybackController) {
             controller.playFrom(currentTimeMs)
             true
         } else {
-            controller.seekTo(currentTimeMs)
+            // Final seek includes audio
+            controller.seekTo(currentTimeMs, videoOnly = false)
             false
         }
     }

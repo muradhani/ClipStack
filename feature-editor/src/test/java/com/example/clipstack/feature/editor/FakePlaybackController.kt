@@ -13,6 +13,8 @@ class FakePlaybackController : PlaybackController {
     var duration = 10_000L
     var mainTrimStart = 0f
     var mainTrimEnd = 1f
+    var aspectW = 9f
+    var aspectH = 16f
     var gameplayPresent = false
     var subtitlesPresent = false
 
@@ -34,9 +36,9 @@ class FakePlaybackController : PlaybackController {
         calls += "pause"
     }
 
-    override fun seekTo(positionMs: Long) {
+    override fun seekTo(positionMs: Long, videoOnly: Boolean) {
         currentPosition = positionMs
-        calls += "seekTo($positionMs)"
+        calls += "seekTo($positionMs, $videoOnly)"
     }
 
     override fun isPlaying(): Boolean = playing
@@ -51,7 +53,19 @@ class FakePlaybackController : PlaybackController {
         calls += "setMainTrimFraction($start, $end)"
     }
 
+    override fun getOutputAspectRatio(): Pair<Float, Float> = aspectW to aspectH
+
+    override fun setOutputAspectRatio(width: Float, height: Float) {
+        aspectW = width
+        aspectH = height
+        calls += "setOutputAspectRatio($width, $height)"
+    }
+
     override fun hasGameplayVideo(): Boolean = gameplayPresent
 
     override fun hasSubtitles(): Boolean = subtitlesPresent
+
+    override fun syncPlaybackWithAudio() {
+        calls += "syncPlaybackWithAudio"
+    }
 }

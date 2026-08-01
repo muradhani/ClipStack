@@ -91,8 +91,6 @@ class MainActivity : ComponentActivity() {
                 var isPickingGameplay by remember { mutableStateOf(false) }
                 // Track the current main video URI for transcription
                 var currentVideoUri by remember { mutableStateOf<Uri?>(null) }
-                // Track output aspect ratio for preview
-                var aspectRatio by remember { mutableStateOf(9f / 16f) }
                 // Loading overlay for project restore
                 var isLoadingProject by remember { mutableStateOf(false) }
                 // Display name of the main video file
@@ -143,7 +141,6 @@ class MainActivity : ComponentActivity() {
                                 val layout = try { LayoutType.valueOf(project.layout) } catch (_: Exception) { LayoutType.FULL_SCREEN }
                                 engine?.setLayout(layout)
                                 engine?.setOutputAspectRatio(project.aspectRatioW, project.aspectRatioH)
-                                aspectRatio = project.aspectRatioW / project.aspectRatioH
                                 videoEngine.setMainTrimFraction(project.trimStart, project.trimEnd)
                                 project.bgMusicUri?.let { uri ->
                                     engine?.setBackgroundMusic(Uri.parse(uri))
@@ -211,7 +208,6 @@ class MainActivity : ComponentActivity() {
                             onSubtitles = { navController.navigate("transcription") },
                             onAudio = { navController.navigate("audio") },
                             onAspectRatio = { navController.navigate("aspect_ratio") },
-                            previewAspectRatio = aspectRatio,
                             projectTitle = videoFileName,
                         )
                     }
@@ -249,11 +245,14 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     }
-                    composable("aspect_ratio") {
+                    composable("aspect_ratio") { backStackEntry ->
+                        // Dynamically fetch the current ratio every time this destination is navigated to
+                        val (curW, curH) = remember(backStackEntry) { videoEngine.getOutputAspectRatio() }
                         AspectRatioScreen(
+                            initialWidth = curW,
+                            initialHeight = curH,
                             onBack = { navController.popBackStack() },
                             onApply = { w, h ->
-                                aspectRatio = w / h
                                 (videoEngine as? CompositionEngine)?.setOutputAspectRatio(w, h)
                                 navController.popBackStack()
                             }

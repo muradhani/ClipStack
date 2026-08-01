@@ -10,13 +10,22 @@ interface PlaybackController {
     fun play()
     fun playFrom(positionMs: Long)
     fun pause()
-    fun seekTo(positionMs: Long)
+    fun seekTo(positionMs: Long, videoOnly: Boolean = false)
     fun isPlaying(): Boolean
     fun getCurrentPositionMs(): Long
     fun getDurationMs(): Long
 
     fun setMainTrimFraction(start: Float, end: Float)
 
+    fun getOutputAspectRatio(): Pair<Float, Float>
+    fun setOutputAspectRatio(width: Float, height: Float)
+
     fun hasGameplayVideo(): Boolean
     fun hasSubtitles(): Boolean
+
+    /**
+     * Re-syncs the wall-clock position with the underlying media player.
+     * Useful after surface changes or navigation to prevent A/V drift.
+     */
+    fun syncPlaybackWithAudio()
 }

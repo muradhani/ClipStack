@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,11 +63,27 @@ private val ASPECT_RATIOS = listOf(
 
 @Composable
 fun AspectRatioScreen(
+    initialWidth: Float = 9f,
+    initialHeight: Float = 16f,
     onBack: () -> Unit,
     onApply: (widthRatio: Float, heightRatio: Float) -> Unit,
 ) {
     val colors = LocalClipStackColors.current
-    var selected by remember { mutableStateOf(ASPECT_RATIOS[0]) }
+    
+    // Find matching option based on ratios to handle float imprecision
+    fun findMatchingOption(w: Float, h: Float): AspectRatioOption {
+        val targetRatio = if (h != 0f) w / h else 0.56f
+        return ASPECT_RATIOS.minByOrNull { 
+            kotlin.math.abs((it.widthRatio / it.heightRatio) - targetRatio) 
+        } ?: ASPECT_RATIOS[0]
+    }
+
+    var selected by remember { mutableStateOf(findMatchingOption(initialWidth, initialHeight)) }
+
+    // Update selection if initial values change (e.g. state finally loaded from engine)
+    LaunchedEffect(initialWidth, initialHeight) {
+        selected = findMatchingOption(initialWidth, initialHeight)
+    }
 
     Column(
         modifier = Modifier

@@ -14,6 +14,7 @@ data class EditorUiState(
     val currentTimeMs: Long = 0L,
     val durationMs: Long = 0L,
     val isSeeking: Boolean = false,
+    val aspectRatio: Float = 9f / 16f,
     // Trim positions (fractions 0..1)
     val mainStart: Float = 0f,
     val mainEnd: Float = 1f,

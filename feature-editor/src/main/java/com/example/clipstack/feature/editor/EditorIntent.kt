@@ -20,6 +20,9 @@ sealed interface EditorIntent {
     data object Undo : EditorIntent
     data object Redo : EditorIntent
 
+    // Aspect Ratio
+    data class UpdateAspectRatio(val width: Float, val height: Float) : EditorIntent
+
     // Timeline-track drag gestures (replaces per-track UpdateStart/End/DragEnd)
     data class TrackDragStart(
         val track: TrackType,
