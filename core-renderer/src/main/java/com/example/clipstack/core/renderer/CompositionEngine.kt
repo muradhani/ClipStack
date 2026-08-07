@@ -132,34 +132,43 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         val doStart: () -> Unit = {
             if (_isPlaying && !_audioStarted) {
                 try {
-                    // Anchor wall-clock tracking to EXACTLY when audio starts.
-                    // Use the ACTUAL position of the player after seek completes.
-                    val actualPos = ap.currentPosition.toLong()
-                    _playbackOriginMs = actualPos
+                    // Anchor wall-clock tracking to the INTENDED position.
+                    // This prevents the "1 second jump" caused by MediaPlayer 
+                    // keyframe snapping or stale currentPosition values.
+                    _playbackOriginMs = positionMs
                     _playbackOriginNano = System.nanoTime()
                     
                     ap.start()
-                    bgMusicPlayer?.seekTo(actualPos.toInt())
+                    bgMusicPlayer?.seekTo(positionMs.toInt())
                     bgMusicPlayer?.start()
                 } catch (_: Exception) {}
                 _audioStarted = true
             }
         }
 
-        // Listener fires after seekTo completes → start audio
-        ap.setOnSeekCompleteListener { mp ->
-            mp.setOnSeekCompleteListener(null)
-            audioStartRunnable?.let { mainHandler.removeCallbacks(it) }
+        // Optimize: If we are already at the target position (likely from scrubbing),
+        // don't trigger another seek which causes keyframe snapping jumps.
+        val currentPos = try { ap.currentPosition.toLong() } catch (_: Exception) { -1L }
+        if (Math.abs(currentPos - positionMs) < 100) {
             doStart()
-        }
-        ap.seekTo(positionMs.toInt())
+        } else {
+            // Listener fires after seekTo completes → start audio
+            ap.setOnSeekCompleteListener { mp ->
+                mp.setOnSeekCompleteListener(null)
+                audioStartRunnable?.let { mainHandler.removeCallbacks(it) }
+                doStart()
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                ap.seekTo(positionMs, MediaPlayer.SEEK_CLOSEST)
+            } else {
+                ap.seekTo(positionMs.toInt())
+            }
 
-        // Fallback: if listener doesn't fire within 100ms (player already
-        // at position), start anyway. Video position is wall-clock based
-        // so the tiny delay is invisible.
-        val fallback = Runnable { doStart() }
-        audioStartRunnable = fallback
-        mainHandler.postDelayed(fallback, 100)
+            // Fallback: if listener doesn't fire within 250ms, start anyway.
+            val fallback = Runnable { doStart() }
+            audioStartRunnable = fallback
+            mainHandler.postDelayed(fallback, 250)
+        }
     }
 
     override fun pause() {
@@ -470,17 +479,27 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
 
     override fun syncPlaybackWithAudio() {
         val ap = audioPlayer ?: return
-        // Correct drift and force a frame refresh even if paused
-        val audioPos = try { ap.currentPosition.toLong() } catch (_: Exception) { _positionMs }
         
         if (_isPlaying && _playbackOriginNano > 0) {
-            _playbackOriginMs = audioPos
-            _playbackOriginNano = System.nanoTime()
+            val audioPos = try { ap.currentPosition.toLong() } catch (_: Exception) { return }
+            
+            // Re-anchor wall-clock ONLY if the drift is significant (> 300ms).
+            // This prevents the UI slider from "jittering" or jumping back/forth
+            // due to MediaPlayer's inaccurate currentPosition reporting.
+            val elapsed = (System.nanoTime() - _playbackOriginNano) / 1_000_000
+            val expectedPos = _playbackOriginMs + elapsed
+            
+            if (Math.abs(audioPos - expectedPos) > 300) {
+                _playbackOriginMs = audioPos
+                _playbackOriginNano = System.nanoTime()
+                pendingVideoSeekUs = audioPos * 1000L
+            }
+        } else if (!_isPlaying) {
+            // While paused, refresh the frame if needed (e.g. after aspect ratio change)
+            val audioPos = try { ap.currentPosition.toLong() } catch (_: Exception) { _positionMs }
+            pendingVideoSeekUs = audioPos * 1000L
+            runOnGLThread { renderFrame() }
         }
-        
-        // Force decoders to refresh their buffers for the new layout/aspect ratio
-        pendingVideoSeekUs = audioPos * 1000L
-        runOnGLThread { renderFrame() }
     }
 
     // ─── Background Music ────────────────────────────────────────
