@@ -73,7 +73,6 @@ class EditorViewModel(
 
     private fun startPlaybackPolling() {
         viewModelScope.launch {
-            var frameCount = 0
             while (isActive) {
                 if (!_uiState.value.isSeeking) {
                     val dur = playbackController.getDurationMs()
@@ -91,26 +90,25 @@ class EditorViewModel(
                         reduce { copy(isPlaying = playbackController.isPlaying()) }
                     }
                 }
-                // Poll engine state frequently (every 10 frames / ~330ms)
-                if (++frameCount % 10 == 0) {
-                    val (w, h) = playbackController.getOutputAspectRatio()
-                    val hasGame = playbackController.hasGameplayVideo()
-                    val hasSubs = playbackController.hasSubtitles()
-                    
-                    reduce {
-                        var nextState = this
-                        if (w > 0 && h > 0) {
-                            val engineRatio = w / h
-                            if (kotlin.math.abs(aspectRatio - engineRatio) > 0.01f) {
-                                nextState = nextState.copy(aspectRatio = engineRatio)
-                            }
+                // Poll engine state frequently
+                val (w, h) = playbackController.getOutputAspectRatio()
+                val hasGame = playbackController.hasGameplayVideo()
+                val hasSubs = playbackController.hasSubtitles()
+                
+                reduce {
+                    var nextState = this
+                    if (w > 0 && h > 0) {
+                        val engineRatio = w / h
+                        if (kotlin.math.abs(aspectRatio - engineRatio) > 0.01f) {
+                            nextState = nextState.copy(aspectRatio = engineRatio)
                         }
-                        nextState.copy(
-                            hasGameplay = hasGame,
-                            hasSubs = hasSubs
-                        )
                     }
+                    nextState.copy(
+                        hasGameplay = hasGame,
+                        hasSubs = hasSubs
+                    )
                 }
+                
                 delay(33)
             }
         }
@@ -194,11 +192,14 @@ class EditorViewModel(
         if (width > 0 && height > 0) {
             playbackController.setOutputAspectRatio(width, height)
             reduce { copy(aspectRatio = width / height) }
+            // Force an immediate sync to refresh the frame
+            playbackController.syncPlaybackWithAudio()
         } else {
             // Refresh from engine
             val (w, h) = playbackController.getOutputAspectRatio()
             if (w > 0 && h > 0) {
                 reduce { copy(aspectRatio = w / h) }
+                playbackController.syncPlaybackWithAudio()
             }
         }
     }
