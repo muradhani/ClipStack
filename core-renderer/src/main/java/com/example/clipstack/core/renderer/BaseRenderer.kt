@@ -26,7 +26,7 @@ abstract class BaseRenderer : VideoEngine {
     protected var height: Int = 0
 
     @Volatile
-    private var aspectRatio = 16f to 9f
+    protected var aspectRatio = 9f to 16f
 
     override fun getOutputAspectRatio(): Pair<Float, Float> = aspectRatio
 

@@ -27,11 +27,6 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     @Volatile
     private var glReady = false
 
-    // Output aspect ratio as width/height fraction (e.g. 9f/16f for portrait)
-    @Volatile
-    private var outputAspectW = 9f
-    @Volatile
-    private var outputAspectH = 16f
 
     private var audioPlayer: MediaPlayer? = null
     private var bgMusicPlayer: MediaPlayer? = null
@@ -278,7 +273,13 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     }
 
     override fun onSurfaceChanged(width: Int, height: Int) {
-        GLES30.glViewport(0, 0, width, height)
+        // Dimensions are already updated in BaseRenderer.
+        // We sync here to ensure GL state matches.
+        runOnGLThread {
+            GLES30.glViewport(0, 0, width, height)
+            calculateMatrices()
+            renderFrame()
+        }
         // Ensure A/V sync is restored after surface recreation
         syncPlaybackWithAudio()
     }
@@ -288,6 +289,11 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     override fun onDrawFrame() {
         GLES30.glClearColor(0f, 0f, 0f, 1.0f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+
+        // Always sync viewport with current surface dimensions to prevent resize lag
+        if (width > 0 && height > 0) {
+            GLES30.glViewport(0, 0, width, height)
+        }
 
         // Force matrix recalculation every frame to stay perfectly synced with UI resizes
         calculateMatrices()
@@ -346,7 +352,8 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         Matrix.setIdentityM(compositionMatrix, 0)
         
         val viewAspect = width.toFloat() / height
-        val projectAspect = outputAspectW / outputAspectH
+        val (aw, ah) = aspectRatio
+        val projectAspect = aw / ah
         
         if (projectAspect > viewAspect) {
             // Virtual canvas wider than surface -> Letterbox (shrink height)
@@ -453,8 +460,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     // ─── Aspect Ratio ────────────────────────────────────────────
 
     override fun setOutputAspectRatio(width: Float, height: Float) {
-        outputAspectW = width
-        outputAspectH = height
+        super.setOutputAspectRatio(width, height)
         // Recalculate matrices on next frame and force a re-render
         runOnGLThread { 
             calculateMatrices()
@@ -462,18 +468,19 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         }
     }
 
-    override fun getOutputAspectRatio(): Pair<Float, Float> = outputAspectW to outputAspectH
-
     override fun syncPlaybackWithAudio() {
         val ap = audioPlayer ?: return
+        // Correct drift and force a frame refresh even if paused
+        val audioPos = try { ap.currentPosition.toLong() } catch (_: Exception) { _positionMs }
+        
         if (_isPlaying && _playbackOriginNano > 0) {
-            // Re-anchor the wall-clock tracker to the actual audio position.
-            // This corrects drift caused by GL thread stalls during surface changes.
-            val audioPos = try { ap.currentPosition.toLong() } catch (_: Exception) { _positionMs }
             _playbackOriginMs = audioPos
             _playbackOriginNano = System.nanoTime()
-            pendingVideoSeekUs = audioPos * 1000L
         }
+        
+        // Force decoders to refresh their buffers for the new layout/aspect ratio
+        pendingVideoSeekUs = audioPos * 1000L
+        runOnGLThread { renderFrame() }
     }
 
     // ─── Background Music ────────────────────────────────────────
