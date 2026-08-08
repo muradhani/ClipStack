@@ -2,29 +2,24 @@ package com.example.clipstack.core.renderer
 
 import android.opengl.EGL14
 import android.opengl.EGLSurface
+import android.os.Handler
+import android.os.HandlerThread
 import android.view.Surface
 import com.example.clipstack.core.opengl.EglCore
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
+import java.util.concurrent.CountDownLatch
 
 /**
- * Base implementation of a renderer that handles the EGL lifecycle on a coroutine-based background thread.
- * Pure coroutines - no Handler/HandlerThread.
+ * Base implementation of a renderer that handles the EGL lifecycle on a dedicated GL HandlerThread.
+ * Uses a real dedicated thread for consistent frame timing with zero dispatch latency.
  */
 abstract class BaseRenderer : VideoEngine {
 
-    // Coroutine-based GL thread using Default dispatcher (CPU-optimized)
-    private val glRenderScope = CoroutineScope(Dispatchers.Default.limitedParallelism(1))
-    private var glRenderJob: Job? = null
-    
-    // Mutex for thread-safe EGL operations
-    private val eglMutex = Mutex()
+    // Dedicated GL thread — guaranteed timing, no shared pool contention
+    private val glThread = HandlerThread("GLRenderThread").apply { start() }
+    private val glHandler = Handler(glThread.looper)
+
+    // Guard to prevent render requests from piling up when GL thread is slow
+    @Volatile private var renderPending = false
 
     protected var eglCore: EglCore? = null
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
@@ -57,7 +52,7 @@ abstract class BaseRenderer : VideoEngine {
                 eglSurface = EGL14.EGL_NO_SURFACE
             }
             attachedSurface = surface
-            
+
             if (eglCore == null) {
                 eglCore = EglCore()
             }
@@ -80,7 +75,6 @@ abstract class BaseRenderer : VideoEngine {
     override fun detachSurface(surface: Surface?) {
         runOnGLThread {
             if (surface != null && attachedSurface != surface) {
-                // Ignore detach if it's for an old surface that was already replaced
                 return@runOnGLThread
             }
 
@@ -101,7 +95,11 @@ abstract class BaseRenderer : VideoEngine {
     }
 
     override fun renderFrame(timestampNs: Long) {
-        runOnGLThread {
+        // Skip if a render is already queued — prevents pile-up
+        if (renderPending) return
+        renderPending = true
+        glHandler.post {
+            renderPending = false
             if (eglSurface != EGL14.EGL_NO_SURFACE) {
                 onDrawFrame()
                 if (timestampNs != -1L) {
@@ -117,67 +115,63 @@ abstract class BaseRenderer : VideoEngine {
      * Used for offline export where each frame must finish before the encoder drains.
      */
     fun renderFrameBlocking(timestampNs: Long) {
-        runBlocking {
-            runOnGLThreadSuspend {
-                if (eglSurface != EGL14.EGL_NO_SURFACE) {
-                    onDrawFrame()
-                    if (timestampNs != -1L) {
-                        eglCore?.setPresentationTime(eglSurface, timestampNs)
-                    }
-                    eglCore?.swapBuffers(eglSurface)
+        val latch = CountDownLatch(1)
+        glHandler.post {
+            if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                onDrawFrame()
+                if (timestampNs != -1L) {
+                    eglCore?.setPresentationTime(eglSurface, timestampNs)
                 }
+                eglCore?.swapBuffers(eglSurface)
             }
+            latch.countDown()
         }
+        latch.await()
     }
 
     override fun release() {
-        runBlocking {
-            runOnGLThreadSuspend {
-                detachSurface()
-                eglCore?.release()
-                eglCore = null
-            }
+        val latch = CountDownLatch(1)
+        glHandler.post {
+            detachSurface()
+            eglCore?.release()
+            eglCore = null
+            latch.countDown()
         }
-        glRenderJob?.cancel()
+        latch.await()
+        glThread.quitSafely()
     }
 
     /**
-     * Posts an action on the GL rendering thread asynchronously.
-     * Uses coroutines instead of Handler for non-blocking execution.
+     * Posts an action on the dedicated GL thread asynchronously.
      */
     protected fun runOnGLThread(action: () -> Unit) {
-        glRenderScope.launch {
-            eglMutex.withLock {
-                action()
-            }
-        }
+        glHandler.post(action)
     }
 
     /**
-     * Posts a suspend action on the GL rendering thread asynchronously.
-     * For use when you need to call suspend functions from non-suspend code.
+     * Posts a suspend action on the GL thread asynchronously.
+     * Provided for API compatibility — executes the action synchronously on the GL thread.
      */
     protected fun runOnGLThreadAsync(action: suspend () -> Unit) {
-        glRenderScope.launch {
-            eglMutex.withLock {
-                action()
-            }
+        glHandler.post {
+            kotlinx.coroutines.runBlocking { action() }
         }
     }
 
     /**
-     * Posts an action on the GL rendering thread and suspends until complete.
-     * For use in suspend functions.
+     * Runs an action on the GL thread and blocks until complete.
      */
     protected suspend fun runOnGLThreadSuspend(action: () -> Unit) {
-        eglMutex.withLock {
+        val latch = CountDownLatch(1)
+        glHandler.post {
             action()
+            latch.countDown()
         }
+        latch.await()
     }
 
     /**
-     * Called when the EGL surface is created.
-     * GL context is current.
+     * Called when the EGL surface is created. GL context is current.
      */
     abstract fun onSurfaceCreated()
 
