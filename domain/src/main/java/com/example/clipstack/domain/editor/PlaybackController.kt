@@ -23,6 +23,11 @@ interface PlaybackController {
     fun hasGameplayVideo(): Boolean
     fun hasSubtitles(): Boolean
 
+    fun updateSubtitleTransform(deltaX: Float, deltaY: Float, scaleFactor: Float)
+    fun hitTestSubtitle(x: Float, y: Float): Boolean
+    fun getActiveSubtitlePos(): Pair<Float, Float>?
+    fun getActiveSubtitleSize(): Pair<Float, Float>?
+
     /**
      * Re-syncs the wall-clock position with the underlying media player.
      * Useful after surface changes or navigation to prevent A/V drift.

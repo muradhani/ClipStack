@@ -11,10 +11,7 @@ class SubtitleRenderer {
     private val textureGenerator = TextTextureGenerator()
     private val standardRenderer = StandardRenderer()
     
-    // Cache for subtitle textures
     private val textureCache = mutableMapOf<String, SubtitleTexture>()
-    
-    private val modelMatrix = FloatArray(16)
 
     data class SubtitleTexture(val textureId: Int, val width: Int, val height: Int)
 
@@ -24,37 +21,65 @@ class SubtitleRenderer {
 
     fun render(subtitles: List<Subtitle>, canvasWidth: Int, canvasHeight: Int) {
         subtitles.forEach { subtitle ->
-            val cache = textureCache.getOrPut(subtitle.id) {
-                val bitmap = textureGenerator.generateBitmap(subtitle)
-                val tid = textureGenerator.uploadToTexture(bitmap)
-                val res = SubtitleTexture(tid, bitmap.width, bitmap.height)
-                bitmap.recycle()
-                res
-            }
+            // Optimization: Use a base font size for texture generation to avoid
+            // freezing the UI during real-time scaling. The actual scaling is
+            // handled by the GL model matrix.
+            val cache = getSubtitleTexture(subtitle)
 
-            // Calculate position and scale
-            // Coordinates are -1 to 1.
-            // Width/Height must be scaled relative to canvas aspect ratio to avoid stretching.
+            val modelMatrix = FloatArray(16)
             Matrix.setIdentityM(modelMatrix, 0)
             
-            val aspect = cache.width.toFloat() / cache.height.toFloat()
-            val scaleX = (cache.width.toFloat() / canvasWidth.toFloat()) * 2f
-            val scaleY = (cache.height.toFloat() / canvasHeight.toFloat()) * 2f
+            // 1. Calculate natural scale (fraction of screen)
+            // Base size is 128f. GL quad width is 2.0, so ScaleX = Fraction matches.
+            val sizeFactor = subtitle.fontSize / 128f
+            var scaleX = (cache.width.toFloat() / canvasWidth.toFloat()) * sizeFactor
+            var scaleY = (cache.height.toFloat() / canvasHeight.toFloat()) * sizeFactor
             
-            // Position: subtitle.positionY goes from 0 (top) to 1 (bottom).
-            // Map 0..1 to 1..-1 GL space.
-            val glPos = 1f - (subtitle.positionY * 2f)
+            // 2. Shrink to fit within user-specified boundaries
+            if (scaleX > subtitle.widthFraction) {
+                val ratio = subtitle.widthFraction / scaleX
+                scaleX *= ratio
+                scaleY *= ratio
+            }
+            if (scaleY > subtitle.heightFraction) {
+                val ratio = subtitle.heightFraction / scaleY
+                scaleX *= ratio
+                scaleY *= ratio
+            }
             
-            Matrix.translateM(modelMatrix, 0, 0f, glPos, 0f)
+            // Position: subtitle.positionX/Y goes from 0 to 1.
+            val glPosX = (subtitle.positionX * 2f) - 1f
+            val glPosY = 1f - (subtitle.positionY * 2f)
+            
+            Matrix.translateM(modelMatrix, 0, glPosX, glPosY, 0f)
             Matrix.scaleM(modelMatrix, 0, scaleX, scaleY, 1f)
             
             standardRenderer.draw(cache.textureId, modelMatrix)
         }
     }
 
+    private fun getSubtitleTexture(subtitle: Subtitle): SubtitleTexture {
+        val cacheKey = "${subtitle.id}_${subtitle.text}"
+        return textureCache.getOrPut(cacheKey) {
+            // Generate at a high base size (128f) for better precision
+            val baseSubtitle = subtitle.copy(fontSize = 128f)
+            val bitmap = textureGenerator.generateBitmap(baseSubtitle)
+            val tid = textureGenerator.uploadToTexture(bitmap)
+            val res = SubtitleTexture(tid, bitmap.width, bitmap.height)
+            bitmap.recycle()
+            res
+        }
+    }
+
+    fun clearCache() {
+        textureCache.values.forEach { 
+            android.opengl.GLES30.glDeleteTextures(1, intArrayOf(it.textureId), 0)
+        }
+        textureCache.clear()
+    }
+
     fun release() {
         standardRenderer.release()
-        // Delete textures... (omitted for brevity in step, but should be handled)
-        textureCache.clear()
+        clearCache()
     }
 }

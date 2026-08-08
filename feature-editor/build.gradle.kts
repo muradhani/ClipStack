@@ -27,6 +27,7 @@ dependencies {
 
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.core.ktx)
+    implementation(libs.google.generativeai)
 
     // Vosk - on-device speech recognition from audio files (no microphone)
     implementation("com.alphacephei:vosk-android:0.3.47")

@@ -14,5 +14,8 @@ data class Subtitle(
     val strokeColor: Int = Color.BLACK,
     val shadowColor: Int = Color.TRANSPARENT,
     val fontSize: Float = 48f,
-    val positionY: Float = 0.8f // 0 is top, 1 is bottom
+    val positionX: Float = 0.5f, // 0 is left, 1 is right
+    val positionY: Float = 0.8f, // 0 is top, 1 is bottom
+    val widthFraction: Float = 0.8f,
+    val heightFraction: Float = 0.15f
 )
