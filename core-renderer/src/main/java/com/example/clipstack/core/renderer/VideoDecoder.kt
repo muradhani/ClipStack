@@ -4,6 +4,9 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.view.Surface
 import com.example.clipstack.core.media.VideoExtractor
+import java.util.concurrent.locks.Condition
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * Manages MediaCodec to decode video frames into a provided Surface.
@@ -33,6 +36,8 @@ class VideoDecoder(
     private var running = false
 
     private var decodeThread: Thread? = null
+    private val signalLock: ReentrantLock = ReentrantLock()
+    private val signalCondition: Condition = signalLock.newCondition()
 
     // Guards all codec operations so seek/flush never races with decode
     private val codecLock = Object()
@@ -55,6 +60,7 @@ class VideoDecoder(
      */
     fun setTargetTime(timeUs: Long) {
         targetTimeUs = timeUs
+        signalDecoder()
     }
 
     private fun startDecodeLoop() {
@@ -65,17 +71,14 @@ class VideoDecoder(
             while (running) {
                 val target = targetTimeUs
                 if (target >= 0 && lastPtsUs < target) {
-                    val pts = decodeOneFrame()
-                    if (pts == -2L) {
-                        Thread.sleep(16)
+                    when (decodeOneFrame()) {
+                        -2L -> awaitSignal()
+                        -1L -> Thread.yield()
                     }
-                    // No sleep on pts < 0 — try again immediately for fast scrub
                 } else if (target >= 0 && lastPtsUs >= target) {
-                    // Caught up — brief yield
-                    Thread.sleep(2)
+                    awaitSignal()
                 } else {
-                    // No target — idle
-                    Thread.sleep(5)
+                    awaitSignal()
                 }
             }
         }, "VideoDecodeThread").apply {
@@ -116,8 +119,8 @@ class VideoDecoder(
                 when (outputIndex) {
                     MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val fmt = codec.outputFormat
-                        outputWidth = try { fmt.getInteger(MediaFormat.KEY_WIDTH) } catch (_: Exception) { 0 }
-                        outputHeight = try { fmt.getInteger(MediaFormat.KEY_HEIGHT) } catch (_: Exception) { 0 }
+                        outputWidth = if (fmt.containsKey(MediaFormat.KEY_WIDTH)) fmt.getInteger(MediaFormat.KEY_WIDTH) else 0
+                        outputHeight = if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) fmt.getInteger(MediaFormat.KEY_HEIGHT) else 0
                     }
                     MediaCodec.INFO_TRY_AGAIN_LATER -> return -1L
                     else -> {
@@ -158,6 +161,7 @@ class VideoDecoder(
             if (!isEos && lastPtsUs >= 0
                 && kotlin.math.abs(positionUs - lastPtsUs) < 100_000L) {
                 targetTimeUs = positionUs
+                signalDecoder()
                 return
             }
             // For small forward seeks while actively decoding, just advance the
@@ -166,6 +170,7 @@ class VideoDecoder(
             if (!isEos && lastPtsUs >= 0 && positionUs > lastPtsUs
                 && positionUs - lastPtsUs < 3_000_000L) {
                 targetTimeUs = positionUs
+                signalDecoder()
                 return
             }
             // Full seek for backward, large jumps, EOS, or no frame decoded yet
@@ -174,17 +179,37 @@ class VideoDecoder(
             extractor.seekTo(positionUs, android.media.MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             decoder?.flush()
             targetTimeUs = positionUs
+            signalDecoder()
         }
     }
 
     fun release() {
         running = false
+        signalDecoder()
         decodeThread?.join(500)
         decodeThread = null
         synchronized(codecLock) {
-            try { decoder?.stop() } catch (_: Exception) {}
-            try { decoder?.release() } catch (_: Exception) {}
+            decoder?.stop()
+            decoder?.release()
             decoder = null
         }
+    }
+
+    private fun signalDecoder() {
+        signalLock.withLock {
+            signalCondition.signalAll()
+        }
+    }
+
+    private fun awaitSignal() {
+        signalLock.withLock {
+            if (running) {
+                signalCondition.awaitNanos(IDLE_WAIT_NANOS)
+            }
+        }
+    }
+
+    companion object {
+        private const val IDLE_WAIT_NANOS = 50_000_000L
     }
 }

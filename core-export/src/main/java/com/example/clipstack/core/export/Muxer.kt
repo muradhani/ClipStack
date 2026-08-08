@@ -32,11 +32,7 @@ class Muxer(outputPath: String) {
 
     fun release() {
         if (isStarted) {
-            try {
-                muxer.stop()
-            } catch (e: Exception) {
-                // Ignore
-            }
+            muxer.stop()
         }
         muxer.release()
     }

@@ -9,15 +9,22 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.example.clipstack.domain.LayoutType
+import com.example.clipstack.domain.editor.PlaybackObserver
+import com.example.clipstack.domain.editor.PlaybackState
 import com.example.clipstack.domain.Subtitle
 import com.example.clipstack.domain.Timeline
 import com.example.clipstack.domain.VideoClip
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 
 /**
  * Advanced engine that renders a multi-track timeline with custom layouts.
  */
-class CompositionEngine(private val context: Context) : BaseRenderer() {
+class CompositionEngine(private val context: Context) : BaseRenderer(), PlaybackObserver {
+    private val _playbackState = MutableStateFlow(PlaybackState())
+    override val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
 
     @Volatile
     private var timeline = Timeline()
@@ -94,6 +101,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
 
         updateTimeline(timeline.copy(mainVideo = VideoClip(UUID.randomUUID().toString(), uri, durMs, 0, 0)))
         initAudioPlayer(uri)
+        publishPlaybackState()
     }
 
     override fun reset() {
@@ -124,14 +132,17 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
             calculateMatrices()
             renderFrame()
         }
+        publishPlaybackState()
     }
 
     fun addGameplayVideo(uri: Uri) {
         updateTimeline(timeline.copy(gameplayVideo = VideoClip(UUID.randomUUID().toString(), uri, 0, 0, 0)))
+        publishPlaybackState()
     }
 
     fun setLayout(layout: LayoutType) {
         updateTimeline(timeline.copy(layout = layout))
+        publishPlaybackState()
     }
 
     override fun updateSubtitleTransform(deltaX: Float, deltaY: Float, scaleFactor: Float) {
@@ -162,6 +173,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         if (glReady) {
             runOnGLThread { renderFrame() }
         }
+        publishPlaybackState()
     }
 
     override fun hitTestSubtitle(x: Float, y: Float): Boolean {
@@ -288,6 +300,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         // even if audio initialization is delayed or fails.
         _playbackOriginMs = positionMs
         _playbackOriginNano = System.nanoTime()
+        publishPlaybackState()
 
         // Force a re-render immediately to update visual to the start position
         runOnGLThread { renderFrame() }
@@ -307,6 +320,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
                     bgMusicPlayer?.start()
                 } catch (_: Exception) {}
                 _audioStarted = true
+                publishPlaybackState()
             }
         }
 
@@ -342,6 +356,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         try { audioPlayer?.setOnSeekCompleteListener(null) } catch (_: Exception) {}
         try { audioPlayer?.pause() } catch (_: Exception) {}
         try { bgMusicPlayer?.pause() } catch (_: Exception) {}
+        publishPlaybackState()
     }
 
     override fun seekTo(positionMs: Long, videoOnly: Boolean) {
@@ -359,6 +374,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         if (!videoOnly) {
             try { audioPlayer?.seekTo(positionMs.toInt()) } catch (_: Exception) {}
         }
+        publishPlaybackState()
     }
 
     override fun isPlaying(): Boolean = _isPlaying
@@ -395,6 +411,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     override fun setMainTrimFraction(start: Float, end: Float) {
         mainTrimStartFrac = start.coerceIn(0f, 1f)
         mainTrimEndFrac = end.coerceIn(0f, 1f).coerceAtLeast(mainTrimStartFrac + 0.01f)
+        publishPlaybackState()
     }
 
     override fun hasGameplayVideo(): Boolean = timeline.gameplayVideo != null
@@ -417,8 +434,10 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
                     setOnCompletionListener {
                         _isPlaying = false
                         _playbackOriginNano = 0
+                        publishPlaybackState()
                     }
                 }
+                publishPlaybackState()
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to init audio player", e)
             }
@@ -531,6 +550,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
                         audioPlayer?.seekTo(_positionMs.toInt()) 
                     } catch (_: Exception) {}
                     try { bgMusicPlayer?.pause() } catch (_: Exception) {}
+                    publishPlaybackState()
                 }
             }
         }
@@ -735,17 +755,31 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         mainHandler.post {
             bgMusicPlayer?.release()
             bgMusicPlayer = null
+            publishPlaybackState()
         }
     }
 
     fun setBackgroundMusicVolume(volume: Float) {
         bgMusicVolume = volume.coerceIn(0f, 1f)
         try { bgMusicPlayer?.setVolume(bgMusicVolume, bgMusicVolume) } catch (_: Exception) {}
+        publishPlaybackState()
     }
 
     fun getBackgroundMusicVolume(): Float = bgMusicVolume
 
     fun getBackgroundMusicUri(): Uri? = bgMusicUri
+
+    private fun publishPlaybackState() {
+        val (aspectW, aspectH) = getOutputAspectRatio()
+        _playbackState.value = PlaybackState(
+            isPlaying = _isPlaying,
+            currentTimeMs = getCurrentPositionMs(),
+            durationMs = getDurationMs(),
+            hasGameplay = hasGameplayVideo(),
+            hasSubtitles = hasSubtitles(),
+            aspectRatio = if (aspectH != 0f) aspectW / aspectH else 9f / 16f,
+        )
+    }
 
     fun hasBackgroundMusic(): Boolean = bgMusicUri != null
 }

@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.clipstack.core.renderer.VideoEngine
 import com.example.clipstack.domain.editor.DragMode
+import com.example.clipstack.domain.editor.PlaybackObserver
 import com.example.clipstack.domain.editor.PlaybackController
 import com.example.clipstack.domain.editor.TrackType
 import com.example.clipstack.domain.editor.UndoRedoManager
@@ -13,16 +14,16 @@ import com.example.clipstack.domain.usecase.SeekPlaybackUseCase
 import com.example.clipstack.domain.usecase.TogglePlayPauseUseCase
 import com.example.clipstack.domain.usecase.TrackDragUseCase
 import com.example.clipstack.domain.usecase.UpdateTrimUseCase
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class EditorViewModel(
     private val playbackController: PlaybackController,
+    private val playbackStateSource: PlaybackStateSource,
     private val togglePlayPause: TogglePlayPauseUseCase,
     private val seekPlayback: SeekPlaybackUseCase,
     private val scrubTimeline: ScrubTimelineUseCase,
@@ -38,8 +39,8 @@ class EditorViewModel(
     private var dragTouchOffset: Float = 0f
 
     init {
-        startPlaybackPolling()
         initializeState()
+        observePlaybackState()
     }
 
     private fun initializeState() {
@@ -76,47 +77,27 @@ class EditorViewModel(
         }
     }
 
-    // ── Playback polling ─────────────────────────────────────────────
-
-    private fun startPlaybackPolling() {
+    private fun observePlaybackState() {
+        val observer: PlaybackObserver = playbackStateSource.observer ?: return
         viewModelScope.launch {
-            while (isActive) {
+            observer.playbackState.collectLatest { playback ->
                 if (!_uiState.value.isSeeking) {
-                    val dur = playbackController.getDurationMs()
-                    if (dur > 0) {
-                        val pos = playbackController.getCurrentPositionMs()
-                        reduce {
-                            copy(
-                                durationMs = dur,
-                                currentTimeMs = pos,
-                                progress = pos.toFloat() / dur.toFloat(),
-                                isPlaying = playbackController.isPlaying(),
-                            )
-                        }
-                    } else {
-                        reduce { copy(isPlaying = playbackController.isPlaying()) }
+                    reduce {
+                        copy(
+                            durationMs = playback.durationMs,
+                            currentTimeMs = playback.currentTimeMs,
+                            progress = if (playback.durationMs > 0) {
+                                playback.currentTimeMs.toFloat() / playback.durationMs.toFloat()
+                            } else {
+                                0f
+                            },
+                            isPlaying = playback.isPlaying,
+                            hasGameplay = playback.hasGameplay,
+                            hasSubs = playback.hasSubtitles,
+                            aspectRatio = playback.aspectRatio,
+                        )
                     }
                 }
-                // Poll engine state frequently
-                val (w, h) = playbackController.getOutputAspectRatio()
-                val hasGame = playbackController.hasGameplayVideo()
-                val hasSubs = playbackController.hasSubtitles()
-                
-                reduce {
-                    var nextState = this
-                    if (w > 0 && h > 0) {
-                        val engineRatio = w / h
-                        if (kotlin.math.abs(aspectRatio - engineRatio) > 0.01f) {
-                            nextState = nextState.copy(aspectRatio = engineRatio)
-                        }
-                    }
-                    nextState.copy(
-                        hasGameplay = hasGame,
-                        hasSubs = hasSubs
-                    )
-                }
-                
-                delay(33)
             }
         }
     }
@@ -353,6 +334,7 @@ class EditorViewModel(
                     val controller: PlaybackController = videoEngine
                     return EditorViewModel(
                         playbackController = controller,
+                        playbackStateSource = PlaybackStateSource(controller),
                         togglePlayPause = TogglePlayPauseUseCase(controller),
                         seekPlayback = SeekPlaybackUseCase(controller),
                         scrubTimeline = ScrubTimelineUseCase(controller),
