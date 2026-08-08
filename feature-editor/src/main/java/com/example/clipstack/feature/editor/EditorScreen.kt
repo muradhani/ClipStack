@@ -130,7 +130,6 @@ fun EditorScreen(
                 Lifecycle.Event.ON_RESUME -> {
                     // Refresh state from engine
                     onIntent(EditorIntent.UpdateAspectRatio(0f, 0f))
-                    videoEngine.syncPlaybackWithAudio()
 
                     if (wasPlayingBeforePause) {
                         videoEngine.play()
@@ -198,6 +197,15 @@ fun EditorScreen(
                 TextButton(
                     onClick = {
                         onIntent(EditorIntent.SetTrimMode(false))
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.mu)
+                ) {
+                    Text("Cancel", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                }
+
+                TextButton(
+                    onClick = {
+                        onIntent(EditorIntent.ApplyTrim)
                     },
                     colors = ButtonDefaults.textButtonColors(contentColor = Violet)
                 ) {
@@ -298,7 +306,13 @@ fun EditorScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(Unit) {
+                        .pointerInput(state.isTrimMode) {
+                            if (state.isTrimMode) {
+                                detectTapGestures(
+                                    onTap = { onIntent(EditorIntent.TogglePlayPause) },
+                                )
+                                return@pointerInput
+                            }
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 val xFrac = down.position.x / size.width
@@ -423,9 +437,7 @@ fun EditorScreen(
                     icon = Icons.Default.Remove,
                     onClick = {
                         val newStart = (state.mainStart - 33f / state.durationMs.coerceAtLeast(1L)).coerceIn(0f, state.mainEnd - 0.05f)
-                        videoEngine.setMainTrimFraction(newStart, state.mainEnd)
-                        videoEngine.seekTo((newStart * state.durationMs).toLong(), videoOnly = true)
-                        onIntent(EditorIntent.RefreshTrimState)
+                        onIntent(EditorIntent.UpdateTrimPreview(newStart, state.mainEnd, anchorToStart = true))
                     },
                     colors = colors
                 )
@@ -443,6 +455,17 @@ fun EditorScreen(
                         color = colors.mu,
                         fontSize = 11.sp
                     )
+                    if (state.trimActiveHandleLabel != null) {
+                        Text(
+                            text = buildString {
+                                append(state.trimActiveHandleLabel)
+                                if (state.isTrimLooping) append(" • Looping")
+                            },
+                            color = Violet,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
                 }
 
                 PrecisionButton(
@@ -450,9 +473,7 @@ fun EditorScreen(
                     icon = Icons.Default.Add,
                     onClick = {
                         val newEnd = (state.mainEnd + 33f / state.durationMs.coerceAtLeast(1L)).coerceIn(state.mainStart + 0.05f, 1f)
-                        videoEngine.setMainTrimFraction(state.mainStart, newEnd)
-                        videoEngine.seekTo((newEnd * state.durationMs).toLong(), videoOnly = true)
-                        onIntent(EditorIntent.RefreshTrimState)
+                        onIntent(EditorIntent.UpdateTrimPreview(state.mainStart, newEnd, anchorToStart = false))
                     },
                     colors = colors
                 )
@@ -650,6 +671,10 @@ fun EditorScreen(
                         androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
                             val startX = size.width * state.mainStart
                             val endX = size.width * state.mainEnd
+                            val handleHalfWidth = 12.dp.toPx()
+                            val selectionStartX = (startX + handleHalfWidth).coerceAtMost(endX)
+                            val selectionEndX = (endX - handleHalfWidth).coerceAtLeast(startX)
+                            val selectionWidth = (selectionEndX - selectionStartX).coerceAtLeast(0f)
                             
                             // Left dim
                             drawRect(
@@ -666,8 +691,8 @@ fun EditorScreen(
                             // Selection border
                             drawRect(
                                 color = Violet,
-                                topLeft = androidx.compose.ui.geometry.Offset(startX, 0f),
-                                size = androidx.compose.ui.geometry.Size(endX - startX, size.height),
+                                topLeft = androidx.compose.ui.geometry.Offset(selectionStartX, 0f),
+                                size = androidx.compose.ui.geometry.Size(selectionWidth, size.height),
                                 style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx())
                             )
 
@@ -691,7 +716,10 @@ fun EditorScreen(
                                     .fillMaxHeight()
                                     .width(24.dp)
                                     .offset(x = trackWidth * state.mainStart - 12.dp)
-                                    .background(Violet, RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
+                                    .background(
+                                        if (state.activeDragMode == com.example.clipstack.domain.editor.DragMode.START) Violet.copy(alpha = 0.85f) else Violet,
+                                        RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp)
+                                    )
                                     .pointerInput(Unit) {
                                         detectDragGestures(
                                             onDragStart = { 
@@ -702,9 +730,7 @@ fun EditorScreen(
                                         ) { change, dragAmount ->
                                             val delta = dragAmount.x / trackWidthPx
                                             val newStart = (state.mainStart + delta).coerceIn(0f, state.mainEnd - 0.05f)
-                                            videoEngine.setMainTrimFraction(newStart, state.mainEnd)
-                                            videoEngine.seekTo((newStart * state.durationMs).toLong(), videoOnly = true)
-                                            onIntent(EditorIntent.RefreshTrimState)
+                                            onIntent(EditorIntent.UpdateTrimPreview(newStart, state.mainEnd, anchorToStart = true))
                                             change.consume()
                                         }
                                     },
@@ -719,7 +745,10 @@ fun EditorScreen(
                                     .fillMaxHeight()
                                     .width(24.dp)
                                     .offset(x = trackWidth * state.mainEnd - 12.dp)
-                                    .background(Violet, RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
+                                    .background(
+                                        if (state.activeDragMode == com.example.clipstack.domain.editor.DragMode.END) Violet.copy(alpha = 0.85f) else Violet,
+                                        RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp)
+                                    )
                                     .pointerInput(Unit) {
                                         detectDragGestures(
                                             onDragStart = { 
@@ -730,9 +759,7 @@ fun EditorScreen(
                                         ) { change, dragAmount ->
                                             val delta = dragAmount.x / trackWidthPx
                                             val newEnd = (state.mainEnd + delta).coerceIn(state.mainStart + 0.05f, 1f)
-                                            videoEngine.setMainTrimFraction(state.mainStart, newEnd)
-                                            videoEngine.seekTo((newEnd * state.durationMs).toLong(), videoOnly = true)
-                                            onIntent(EditorIntent.RefreshTrimState)
+                                            onIntent(EditorIntent.UpdateTrimPreview(state.mainStart, newEnd, anchorToStart = false))
                                             change.consume()
                                         }
                                     },

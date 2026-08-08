@@ -5,12 +5,15 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.clipstack.core.renderer.VideoEngine
 import com.example.clipstack.domain.editor.DragMode
+import com.example.clipstack.domain.editor.PlaybackDiagnosticsObserver
 import com.example.clipstack.domain.editor.PlaybackObserver
 import com.example.clipstack.domain.editor.PlaybackController
 import com.example.clipstack.domain.editor.TrackType
 import com.example.clipstack.domain.editor.UndoRedoManager
 import com.example.clipstack.domain.usecase.ScrubTimelineUseCase
 import com.example.clipstack.domain.usecase.SeekPlaybackUseCase
+import com.example.clipstack.domain.usecase.SetTrimModeUseCase
+import com.example.clipstack.domain.usecase.TrimInteractionUseCase
 import com.example.clipstack.domain.usecase.TogglePlayPauseUseCase
 import com.example.clipstack.domain.usecase.TrackDragUseCase
 import com.example.clipstack.domain.usecase.UpdateTrimUseCase
@@ -28,6 +31,8 @@ class EditorViewModel(
     private val seekPlayback: SeekPlaybackUseCase,
     private val scrubTimeline: ScrubTimelineUseCase,
     private val updateTrim: UpdateTrimUseCase,
+    private val setTrimMode: SetTrimModeUseCase,
+    private val trimInteraction: TrimInteractionUseCase,
     private val trackDrag: TrackDragUseCase,
     private val undoRedoManager: UndoRedoManager<com.example.clipstack.domain.editor.TrimSnapshot>,
 ) : ViewModel() {
@@ -73,7 +78,9 @@ class EditorViewModel(
             is EditorIntent.SubtitleTransform      -> handleSubtitleTransform(intent.deltaX, intent.deltaY, intent.scaleFactor)
             is EditorIntent.SubtitleTransformEnd   -> handleSubtitleTransformEnd()
 
+            EditorIntent.ApplyTrim -> handleApplyTrim()
             is EditorIntent.SetTrimMode -> handleSetTrimMode(intent.enabled)
+            is EditorIntent.UpdateTrimPreview -> handleUpdateTrimPreview(intent.start, intent.end, intent.anchorToStart)
         }
     }
 
@@ -95,6 +102,43 @@ class EditorViewModel(
                             hasGameplay = playback.hasGameplay,
                             hasSubs = playback.hasSubtitles,
                             aspectRatio = playback.aspectRatio,
+                            mainStart = playback.mainTrimStart,
+                            mainEnd = playback.mainTrimEnd,
+                            trimActiveHandleLabel = when (playback.trimActiveHandle) {
+                                "END" -> "Previewing end"
+                                "START" -> "Previewing start"
+                                else -> null
+                            },
+                            isTrimLooping = playback.isTrimLooping,
+                            activeDragMode = when (playback.trimActiveHandle) {
+                                "END" -> DragMode.END
+                                "START" -> DragMode.START
+                                else -> activeDragMode
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        val diagnosticsObserver = playbackController as? PlaybackDiagnosticsObserver
+        if (diagnosticsObserver != null) {
+            viewModelScope.launch {
+                diagnosticsObserver.diagnosticsState.collectLatest { diagnostics ->
+                    reduce {
+                        copy(
+                            diagnosticsSummary = buildString {
+                                append(diagnostics.engineState)
+                                append(" • req=")
+                                append(diagnostics.requestedPositionMs)
+                                append("ms")
+                                if (diagnostics.lastPresentedTimestampNs != Long.MIN_VALUE) {
+                                    append(" • presented=")
+                                    append(diagnostics.lastPresentedTimestampNs)
+                                }
+                                if (diagnostics.trimLoopPlayback) {
+                                    append(" • loop")
+                                }
+                            },
                         )
                     }
                 }
@@ -146,7 +190,7 @@ class EditorViewModel(
 
     private fun handleUndo() {
         val snap = undoRedoManager.undo(_uiState.value.toTrimSnapshot()) ?: return
-        val result = updateTrim.applyMainTrim(snap.mainStart, snap.mainEnd, _uiState.value.durationMs)
+        val result = updateTrim.applyMainTrim(snap.mainStart, snap.mainEnd, _uiState.value.durationMs, true)
         reduce {
             copy(
                 mainStart = snap.mainStart, mainEnd = snap.mainEnd,
@@ -162,7 +206,7 @@ class EditorViewModel(
 
     private fun handleRedo() {
         val snap = undoRedoManager.redo(_uiState.value.toTrimSnapshot()) ?: return
-        val result = updateTrim.applyMainTrim(snap.mainStart, snap.mainEnd, _uiState.value.durationMs)
+        val result = updateTrim.applyMainTrim(snap.mainStart, snap.mainEnd, _uiState.value.durationMs, true)
         reduce {
             copy(
                 mainStart = snap.mainStart, mainEnd = snap.mainEnd,
@@ -231,22 +275,6 @@ class EditorViewModel(
     }
 
     private fun handleTrackDragEnd(track: TrackType) {
-        val s = _uiState.value
-        val (start, end) = trackFractions(s, track)
-
-        // Apply engine changes based on track type
-        when (track) {
-            TrackType.MAIN -> {
-                val result = updateTrim.applyMainTrim(start, end, _uiState.value.durationMs)
-                reduce { copy(progress = result.progress, currentTimeMs = result.positionMs) }
-            }
-            TrackType.GAME -> {
-                val result = updateTrim.seekToFraction(start, _uiState.value.durationMs)
-                reduce { copy(progress = result.progress, currentTimeMs = result.positionMs) }
-            }
-            TrackType.SUB -> { /* subtitle trim has no engine seek */ }
-        }
-
         reduce { copy(isDragging = false, activeDragTrack = null, activeDragMode = null) }
     }
 
@@ -279,11 +307,56 @@ class EditorViewModel(
         reduce { copy(isTransformingSubtitle = false, activeSubtitlePos = null, activeSubtitleSize = null) }
     }
 
+    private fun handleApplyTrim() {
+        val state = _uiState.value
+        val result = trimInteraction.apply(state.mainStart, state.mainEnd, state.durationMs)
+        reduce {
+            copy(
+                isTrimMode = false,
+                progress = result.progress,
+                currentTimeMs = result.positionMs,
+                isDragging = false,
+                activeDragTrack = null,
+                activeDragMode = null,
+            )
+        }
+        handleRefreshTrimState()
+    }
+
+    private fun handleUpdateTrimPreview(start: Float, end: Float, anchorToStart: Boolean) {
+        val result = trimInteraction.preview(start, end, _uiState.value.durationMs, anchorToStart)
+        reduce {
+            copy(
+                mainStart = result.start,
+                mainEnd = result.end,
+                currentTimeMs = result.positionMs,
+                progress = result.progress,
+            )
+        }
+    }
+
     private fun handleSetTrimMode(enabled: Boolean) {
-        reduce { copy(isTrimMode = enabled) }
-        if (!enabled) {
-            // Re-sync engine state when exiting trim mode
-            handleRefreshTrimState()
+        if (enabled) {
+            setTrimMode.enter()
+            reduce { copy(isTrimMode = true) }
+        } else {
+            val (mainStart, mainEnd) = trimInteraction.cancel()
+            val pos = playbackController.getCurrentPositionMs()
+            val dur = playbackController.getDurationMs()
+            reduce {
+                copy(
+                    isTrimMode = false,
+                    mainStart = mainStart,
+                    mainEnd = mainEnd,
+                    currentTimeMs = pos,
+                    progress = if (dur > 0) pos.toFloat() / dur.toFloat() else 0f,
+                    isDragging = false,
+                    activeDragTrack = null,
+                    activeDragMode = null,
+                    trimActiveHandleLabel = null,
+                    isTrimLooping = false,
+                )
+            }
         }
     }
 
@@ -339,6 +412,8 @@ class EditorViewModel(
                         seekPlayback = SeekPlaybackUseCase(controller),
                         scrubTimeline = ScrubTimelineUseCase(controller),
                         updateTrim = UpdateTrimUseCase(controller),
+                        setTrimMode = SetTrimModeUseCase(controller),
+                        trimInteraction = TrimInteractionUseCase(controller, UpdateTrimUseCase(controller)),
                         trackDrag = TrackDragUseCase(),
                         undoRedoManager = UndoRedoManager(),
                     ) as T

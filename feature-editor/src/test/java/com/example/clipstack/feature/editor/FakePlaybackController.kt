@@ -2,6 +2,8 @@ package com.example.clipstack.feature.editor
 
 import com.example.clipstack.domain.editor.PlaybackObserver
 import com.example.clipstack.domain.editor.PlaybackController
+import com.example.clipstack.domain.editor.PlaybackDiagnostics
+import com.example.clipstack.domain.editor.PlaybackDiagnosticsObserver
 import com.example.clipstack.domain.editor.PlaybackState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,7 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * Fake [PlaybackController] for unit tests.
  * Every call is recorded so tests can assert interactions.
  */
-class FakePlaybackController : PlaybackController, PlaybackObserver {
+class FakePlaybackController : PlaybackController, PlaybackObserver, PlaybackDiagnosticsObserver {
 
     var playing = false
     var currentPosition = 0L
@@ -26,6 +28,8 @@ class FakePlaybackController : PlaybackController, PlaybackObserver {
     val calls = mutableListOf<String>()
     private val _playbackState = MutableStateFlow(buildState())
     override val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
+    private val _diagnosticsState = MutableStateFlow(PlaybackDiagnostics())
+    override val diagnosticsState: StateFlow<PlaybackDiagnostics> = _diagnosticsState.asStateFlow()
 
     override fun play() {
         playing = true
@@ -49,6 +53,35 @@ class FakePlaybackController : PlaybackController, PlaybackObserver {
     override fun seekTo(positionMs: Long, videoOnly: Boolean) {
         currentPosition = positionMs
         calls += "seekTo($positionMs, $videoOnly)"
+        publish()
+    }
+
+    override fun seekPreviewTo(positionMs: Long) {
+        currentPosition = positionMs
+        calls += "seekPreviewTo($positionMs)"
+        publish()
+    }
+
+    override fun enterTrimMode() {
+        calls += "enterTrimMode"
+    }
+
+    override fun updateTrimPreview(start: Float, end: Float, anchorToStart: Boolean) {
+        mainTrimStart = start
+        mainTrimEnd = end
+        currentPosition = ((if (anchorToStart) start else end) * duration).toLong()
+        calls += "updateTrimPreview($start, $end, $anchorToStart)"
+        publish()
+    }
+
+    override fun applyTrimPreview() {
+        currentPosition = (mainTrimStart * duration).toLong()
+        calls += "applyTrimPreview"
+        publish()
+    }
+
+    override fun exitTrimMode() {
+        calls += "exitTrimMode"
         publish()
     }
 
@@ -97,6 +130,17 @@ class FakePlaybackController : PlaybackController, PlaybackObserver {
         _playbackState.value = buildState()
     }
 
+    fun publishDiagnostics(
+        diagnostics: PlaybackDiagnostics = PlaybackDiagnostics(
+            engineState = if (playing) "Playing" else "PausedFrame",
+            isPlaying = playing,
+            requestedPositionMs = currentPosition,
+            surfaceAttached = true,
+        ),
+    ) {
+        _diagnosticsState.value = diagnostics
+    }
+
     private fun buildState() = PlaybackState(
         isPlaying = playing,
         currentTimeMs = currentPosition,
@@ -104,5 +148,7 @@ class FakePlaybackController : PlaybackController, PlaybackObserver {
         hasGameplay = gameplayPresent,
         hasSubtitles = subtitlesPresent,
         aspectRatio = aspectW / aspectH,
+        mainTrimStart = mainTrimStart,
+        mainTrimEnd = mainTrimEnd,
     )
 }

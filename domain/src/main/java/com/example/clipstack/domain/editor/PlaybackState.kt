@@ -7,4 +7,8 @@ data class PlaybackState(
     val hasGameplay: Boolean = false,
     val hasSubtitles: Boolean = false,
     val aspectRatio: Float = 9f / 16f,
+    val mainTrimStart: Float = 0f,
+    val mainTrimEnd: Float = 1f,
+    val trimActiveHandle: String? = null,
+    val isTrimLooping: Boolean = false,
 )

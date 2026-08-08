@@ -19,6 +19,13 @@ class VideoDecoder(
     private var decoder: MediaCodec? = null
     private var isEos = false
 
+    /**
+     * Provides the current playback position in microseconds.
+     * Used to pace frame rendering during playback so video stays in sync with audio.
+     */
+    @Volatile
+    var playbackClockUs: (() -> Long)? = null
+
     /** Actual output dimensions (updated when output format changes). */
     var outputWidth = 0
         private set
@@ -31,6 +38,29 @@ class VideoDecoder(
 
     @Volatile
     private var targetTimeUs = -1L
+
+    @Volatile
+    private var decoderRequest: DecoderRequest = DecoderRequest.Idle
+
+    @Volatile
+    private var lastRequestedTargetUs = -1L
+
+    @Volatile
+    private var activeGeneration = 0L
+
+    @Volatile
+    private var activeSessionId = 0L
+
+    @Volatile
+    private var lastRenderedPlaybackPtsUs = Long.MIN_VALUE
+
+    @Volatile
+    var lastCompletedPreviewRequestVersion = -1L
+        private set
+
+    @Volatile
+    var lastCompletedPreviewPtsUs = Long.MIN_VALUE
+        private set
 
     @Volatile
     private var running = false
@@ -58,27 +88,129 @@ class VideoDecoder(
      * frames until caught up to this target.
      * Set to -1 to pause decoding after the current frame.
      */
-    fun setTargetTime(timeUs: Long) {
+    fun startPlaybackSession(sessionId: Long, timeUs: Long) {
+        if (decoderRequest is DecoderRequest.HoldFrameSession
+            && timeUs >= 0
+            && lastRequestedTargetUs >= 0
+            && kotlin.math.abs(timeUs - lastRequestedTargetUs) < 33_000L
+            && activeSessionId == sessionId
+        ) {
+            return
+        }
+        if (decoderRequest is DecoderRequest.PlaybackSession
+            && timeUs >= 0
+            && lastRequestedTargetUs >= 0
+            && timeUs <= lastRequestedTargetUs
+            && kotlin.math.abs(timeUs - lastRequestedTargetUs) < 33_000L
+            && activeSessionId == sessionId
+        ) {
+            return
+        }
+        activeGeneration += 1L
+        activeSessionId = sessionId
+        lastRequestedTargetUs = timeUs
         targetTimeUs = timeUs
+        lastCompletedPreviewRequestVersion = -1L
+        lastCompletedPreviewPtsUs = Long.MIN_VALUE
+        lastRenderedPlaybackPtsUs = Long.MIN_VALUE
+        decoderRequest = if (timeUs >= 0) {
+            DecoderRequest.PlaybackSession(sessionId, timeUs, activeGeneration)
+        } else {
+            DecoderRequest.Idle
+        }
+        signalDecoder()
+    }
+
+    fun startHoldFrameSession(sessionId: Long, timeUs: Long) {
+        if (decoderRequest is DecoderRequest.HoldFrameSession
+            && lastRequestedTargetUs >= 0
+            && kotlin.math.abs(timeUs - lastRequestedTargetUs) < 33_000L
+            && activeSessionId == sessionId
+        ) {
+            return
+        }
+        activeGeneration += 1L
+        activeSessionId = sessionId
+        lastRequestedTargetUs = timeUs
+        targetTimeUs = timeUs
+        lastCompletedPreviewRequestVersion = -1L
+        lastCompletedPreviewPtsUs = Long.MIN_VALUE
+        lastRenderedPlaybackPtsUs = Long.MIN_VALUE
+        decoderRequest = DecoderRequest.HoldFrameSession(sessionId, timeUs, activeGeneration)
+        signalDecoder()
+    }
+
+    fun startPreviewSession(sessionId: Long, timeUs: Long, requestVersion: Long, seekMode: Int) {
+        activeGeneration += 1L
+        activeSessionId = sessionId
+        lastRequestedTargetUs = timeUs
+        targetTimeUs = timeUs
+        lastRenderedPlaybackPtsUs = Long.MIN_VALUE
+        decoderRequest = DecoderRequest.PreviewSession(sessionId, timeUs, requestVersion, activeGeneration, seekMode)
         signalDecoder()
     }
 
     private fun startDecodeLoop() {
         decodeThread = Thread({
             // Decode the first frame immediately (for preview)
-            decodeOneFrame()
+            decodeOneFrame(FramePacingMode.None)
 
             while (running) {
-                val target = targetTimeUs
-                if (target >= 0 && lastPtsUs < target) {
-                    when (decodeOneFrame()) {
-                        -2L -> awaitSignal()
-                        -1L -> Thread.yield()
+                when (val request = decoderRequest) {
+                    DecoderRequest.Idle -> awaitSignal()
+                    is DecoderRequest.PlaybackSession -> {
+                        if (request.generation != activeGeneration) {
+                            continue
+                        }
+                        val mode = FramePacingMode.Playback(
+                            targetTimeUs = request.targetTimeUs,
+                            lastRenderedPlaybackPtsUs = lastRenderedPlaybackPtsUs,
+                        )
+                        if (request.targetTimeUs >= 0) {
+                            val pts = decodeOneFrame(mode)
+                            when {
+                                pts == -2L -> awaitSignal()
+                                pts == -1L -> awaitFrameBudget()
+                                else -> {
+                                    // Pace against the playback clock to stay in sync with audio
+                                    val clockUs = playbackClockUs?.invoke() ?: Long.MAX_VALUE
+                                    val aheadUs = pts - clockUs
+                                    if (aheadUs > 2000) { // >2ms ahead of clock
+                                        Thread.sleep(aheadUs / 1000, ((aheadUs % 1000) * 1000).toInt())
+                                    }
+                                }
+                            }
+                        } else {
+                            awaitSignal()
+                        }
                     }
-                } else if (target >= 0 && lastPtsUs >= target) {
-                    awaitSignal()
-                } else {
-                    awaitSignal()
+                    is DecoderRequest.PreviewSession -> {
+                        if (request.generation != activeGeneration) {
+                            continue
+                        }
+                        when (decodePreviewFrame(request, FramePacingMode.Preview(request.targetTimeUs))) {
+                            PreviewDecodeResult.COMPLETED -> {
+                                lastCompletedPreviewRequestVersion = request.requestVersion
+                                lastCompletedPreviewPtsUs = lastPtsUs
+                                if (request.generation == activeGeneration) {
+                                    decoderRequest = DecoderRequest.Idle
+                                }
+                            }
+                            PreviewDecodeResult.BUFFER_UNAVAILABLE -> { /* decodeOneFrame already waited 8ms internally */ }
+                            PreviewDecodeResult.DECODING_FORWARD -> { /* continue immediately to decode next frame */ }
+                            PreviewDecodeResult.EOS -> if (request.generation == activeGeneration) decoderRequest = DecoderRequest.Idle
+                        }
+                    }
+                    is DecoderRequest.HoldFrameSession -> {
+                        if (request.generation != activeGeneration) {
+                            continue
+                        }
+                        when (decodeOneFrame(FramePacingMode.Hold(request.targetTimeUs))) {
+                            -2L -> if (request.generation == activeGeneration) decoderRequest = DecoderRequest.Idle
+                            -1L -> awaitFrameBudget()
+                            else -> if (request.generation == activeGeneration) decoderRequest = DecoderRequest.Idle
+                        }
+                    }
                 }
             }
         }, "VideoDecodeThread").apply {
@@ -90,7 +222,7 @@ class VideoDecoder(
     /**
      * Decodes one frame. Returns PTS in µs, -1 if no frame available, -2 if EOS.
      */
-    private fun decodeOneFrame(): Long {
+    private fun decodeOneFrame(mode: FramePacingMode): Long {
         if (isEos) return -2L
 
         synchronized(codecLock) {
@@ -131,13 +263,16 @@ class VideoDecoder(
                             // SurfaceTexture — skip earlier frames so the
                             // preview jumps directly to the target instead of
                             // showing a fast-forward effect during seeks.
-                            val target = targetTimeUs
-                            val nearTarget = target < 0
-                                    || info.presentationTimeUs >= target - 100_000L
-                            val doRender = info.size != 0 && nearTarget
-                            codec.releaseOutputBuffer(outputIndex, doRender)
+                            val shouldRender = info.size != 0 && FramePacingPolicy.renderDecision(
+                                mode = mode,
+                                framePtsUs = info.presentationTimeUs,
+                            ) == FrameRenderDecision.RENDER
+                            codec.releaseOutputBuffer(outputIndex, shouldRender)
                             if (info.size != 0) {
                                 lastPtsUs = info.presentationTimeUs
+                                if (shouldRender && mode is FramePacingMode.Playback) {
+                                    lastRenderedPlaybackPtsUs = info.presentationTimeUs
+                                }
                                 return info.presentationTimeUs
                             }
                         }
@@ -155,21 +290,31 @@ class VideoDecoder(
 
     fun seekTo(positionUs: Long) {
         synchronized(codecLock) {
-            // Already at (or very near) the target — just update, no flush needed.
-            // This avoids an expensive re-decode from the nearest keyframe when
-            // resuming playback right after scrubbing.
-            if (!isEos && lastPtsUs >= 0
-                && kotlin.math.abs(positionUs - lastPtsUs) < 100_000L) {
+            val currentRequest = decoderRequest
+            // Short-circuit for active playback: only when seeking forward or to a nearby position.
+            // Backward seeks (e.g., trim loop restart) require a full flush+seek.
+            if (currentRequest is DecoderRequest.PlaybackSession && positionUs >= 0L
+                && !isEos && lastPtsUs >= 0 && positionUs >= lastPtsUs - 33_000L) {
+                lastRequestedTargetUs = positionUs
                 targetTimeUs = positionUs
+                activeGeneration += 1L
+                lastRenderedPlaybackPtsUs = Long.MIN_VALUE
+                decoderRequest = currentRequest.copy(
+                    targetTimeUs = positionUs,
+                    generation = activeGeneration,
+                )
                 signalDecoder()
                 return
             }
-            // For small forward seeks while actively decoding, just advance the
-            // target instead of flushing — avoids the expensive codec flush that
-            // causes the preview to freeze during rapid scrubbing.
-            if (!isEos && lastPtsUs >= 0 && positionUs > lastPtsUs
-                && positionUs - lastPtsUs < 3_000_000L) {
+            // Already near the requested frame; keep decoding state hot.
+            if (!isEos && lastPtsUs >= 0
+                && kotlin.math.abs(positionUs - lastPtsUs) < 33_000L) {
+                lastRequestedTargetUs = positionUs
                 targetTimeUs = positionUs
+                activeGeneration += 1L
+                activeSessionId += 1L
+                lastRenderedPlaybackPtsUs = Long.MIN_VALUE
+                decoderRequest = DecoderRequest.PlaybackSession(activeSessionId, positionUs, activeGeneration)
                 signalDecoder()
                 return
             }
@@ -178,8 +323,47 @@ class VideoDecoder(
             lastPtsUs = -1L
             extractor.seekTo(positionUs, android.media.MediaExtractor.SEEK_TO_CLOSEST_SYNC)
             decoder?.flush()
+            lastRequestedTargetUs = positionUs
             targetTimeUs = positionUs
+            lastCompletedPreviewRequestVersion = -1L
+            lastCompletedPreviewPtsUs = Long.MIN_VALUE
+            activeGeneration += 1L
+            activeSessionId += 1L
+            lastRenderedPlaybackPtsUs = Long.MIN_VALUE
+            decoderRequest = DecoderRequest.PlaybackSession(activeSessionId, positionUs, activeGeneration)
             signalDecoder()
+        }
+    }
+
+    private fun decodePreviewFrame(
+        request: DecoderRequest.PreviewSession,
+        mode: FramePacingMode.Preview,
+    ): PreviewDecodeResult {
+        synchronized(codecLock) {
+            val positionUs = request.targetTimeUs
+            if (!isEos && lastPtsUs >= 0 && kotlin.math.abs(positionUs - lastPtsUs) < 33_000L) {
+                lastCompletedPreviewPtsUs = lastPtsUs
+                return PreviewDecodeResult.COMPLETED
+            }
+            if (lastPtsUs == -1L || positionUs < lastPtsUs || positionUs - lastPtsUs > 100_000L || isEos) {
+                isEos = false
+                lastPtsUs = -1L
+                extractor.seekTo(positionUs, request.seekMode)
+                decoder?.flush()
+            }
+        }
+
+        return when (val ptsUs = decodeOneFrame(mode)) {
+            -2L -> PreviewDecodeResult.EOS
+            -1L -> PreviewDecodeResult.BUFFER_UNAVAILABLE
+            else -> {
+                if (FramePacingPolicy.completionDecision(mode, ptsUs) == FrameCompletionDecision.COMPLETE) {
+                    lastCompletedPreviewPtsUs = ptsUs
+                    PreviewDecodeResult.COMPLETED
+                } else {
+                    PreviewDecodeResult.DECODING_FORWARD
+                }
+            }
         }
     }
 
@@ -209,7 +393,23 @@ class VideoDecoder(
         }
     }
 
+    private fun awaitFrameBudget() {
+        signalLock.withLock {
+            if (running) {
+                signalCondition.awaitNanos(FRAME_WAIT_NANOS)
+            }
+        }
+    }
+
     companion object {
         private const val IDLE_WAIT_NANOS = 50_000_000L
+        private const val FRAME_WAIT_NANOS = 8_000_000L
     }
+}
+
+internal enum class PreviewDecodeResult {
+    COMPLETED,
+    BUFFER_UNAVAILABLE,
+    DECODING_FORWARD,
+    EOS,
 }

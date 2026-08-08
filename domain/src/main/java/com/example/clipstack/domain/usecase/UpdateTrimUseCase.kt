@@ -11,15 +11,20 @@ class UpdateTrimUseCase(private val controller: PlaybackController) {
     data class SeekResult(val positionMs: Long, val progress: Float)
 
     /** Apply a main-video trim and seek to the new start. */
-    fun applyMainTrim(start: Float, end: Float, durationMs: Long): SeekResult {
+    fun applyMainTrim(start: Float, end: Float, durationMs: Long, anchorToStart: Boolean): SeekResult {
         controller.setMainTrimFraction(start, end)
-        return seekToFraction(start, durationMs)
+        controller.applyTrimPreview()
+        val seekPos = (start * durationMs).toLong()
+        return SeekResult(
+            positionMs = seekPos,
+            progress = if (durationMs > 0) seekPos.toFloat() / durationMs else 0f,
+        )
     }
 
     /** Seek to a fraction of the total duration (used after gameplay trim changes). */
     fun seekToFraction(fraction: Float, durationMs: Long): SeekResult {
         val seekPos = (fraction * durationMs).toLong()
-        controller.seekTo(seekPos)
+        controller.seekTo(seekPos, videoOnly = false)
         return SeekResult(
             positionMs = seekPos,
             progress = if (durationMs > 0) seekPos.toFloat() / durationMs else 0f,
