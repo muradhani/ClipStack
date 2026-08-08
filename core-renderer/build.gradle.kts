@@ -18,5 +18,5 @@ dependencies {
     implementation(project(":core-media"))
     implementation(project(":domain"))
     implementation(libs.androidx.core.ktx)
+    testImplementation(libs.junit)
 }
-

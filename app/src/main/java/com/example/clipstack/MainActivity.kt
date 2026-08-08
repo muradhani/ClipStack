@@ -17,8 +17,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.clipstack.common.ui.theme.ClipStackTheme
-import com.example.clipstack.core.renderer.VideoEngine
-import com.example.clipstack.core.renderer.CompositionEngine
+import com.example.clipstack.core.renderer.EditorEngine
 import com.example.clipstack.feature.editor.EditorScreen
 import com.example.clipstack.feature.editor.AudioScreen
 import com.example.clipstack.feature.editor.AspectRatioScreen
@@ -49,9 +48,10 @@ import java.util.UUID
 
 class MainActivity : ComponentActivity() {
 
-    private val videoEngine: VideoEngine by inject()
+    private val videoEngine: EditorEngine by inject()
     private val projectRepository: ProjectRepository by inject()
     private val settingsRepository: SettingsRepository by inject()
+    private val projectSessionCoordinator: ProjectSessionCoordinator by inject()
     private var currentProjectId: String = UUID.randomUUID().toString()
 
     private val permissionLauncher = registerForActivityResult(
@@ -127,30 +127,10 @@ class MainActivity : ComponentActivity() {
                             onOpenProject = { projectId ->
                                 val project = recentProjects.find { it.id == projectId } ?: return@HomeScreen
                                 isLoadingProject = true
-                                videoEngine.reset()
                                 currentProjectId = projectId
-                                val engine = videoEngine as? CompositionEngine
-                                // Restore project state into the engine
-                                project.mainVideoUri?.let { uri ->
-                                    val parsedUri = Uri.parse(uri)
-                                    currentVideoUri = parsedUri
-                                    videoFileName = resolveFileName(parsedUri)
-                                    videoEngine.loadVideo(parsedUri)
-                                }
-                                project.gameplayVideoUri?.let { uri ->
-                                    engine?.addGameplayVideo(Uri.parse(uri))
-                                }
-                                val layout = try { LayoutType.valueOf(project.layout) } catch (_: Exception) { LayoutType.FULL_SCREEN }
-                                engine?.setLayout(layout)
-                                engine?.setOutputAspectRatio(project.aspectRatioW, project.aspectRatioH)
-                                videoEngine.setMainTrimFraction(project.trimStart, project.trimEnd)
-                                project.bgMusicUri?.let { uri ->
-                                    engine?.setBackgroundMusic(Uri.parse(uri))
-                                    engine?.setBackgroundMusicVolume(project.bgMusicVolume)
-                                }
-                                project.subtitles.forEach { text ->
-                                    engine?.addSubtitle(text)
-                                }
+                                val restored = projectSessionCoordinator.restoreProject(project)
+                                currentVideoUri = restored.videoUri
+                                videoFileName = restored.videoFileName
                                 isLoadingProject = false
                                 navController.navigate("editor") { popUpTo("home") }
                             }
@@ -160,14 +140,14 @@ class MainActivity : ComponentActivity() {
                         MediaPickerScreen(
                             onMediaSelected = { item ->
                                 if (isPickingGameplay) {
-                                    (videoEngine as? CompositionEngine)?.addGameplayVideo(item.uri)
+                                    videoEngine.addGameplayVideo(item.uri)
                                     isPickingGameplay = false
                                     navController.navigate("layout")
                                 } else {
                                     currentVideoUri = item.uri
-                                    videoFileName = resolveFileName(item.uri)
                                     videoEngine.loadVideo(item.uri)
-                                    (videoEngine as? CompositionEngine)?.setLayout(LayoutType.FULL_SCREEN)
+                                    videoEngine.setLayout(LayoutType.FULL_SCREEN)
+                                    videoFileName = item.uri.lastPathSegment ?: "Project.mp4"
                                     navController.navigate("editor") {
                                         popUpTo("home")
                                     }
@@ -179,7 +159,7 @@ class MainActivity : ComponentActivity() {
                     composable("layout") {
                         LayoutSelectionScreen(
                             onLayoutSelected = { layout ->
-                                (videoEngine as? CompositionEngine)?.setLayout(layout)
+                                videoEngine.setLayout(layout)
                                 // Pop back to editor if it's already on the stack
                                 val popped = navController.popBackStack("editor", inclusive = false)
                                 if (!popped) {
@@ -220,10 +200,9 @@ class MainActivity : ComponentActivity() {
                             videoUri = currentVideoUri,
                             onBack = { navController.popBackStack() },
                             onApplySubtitles = { segments ->
-                                val engine = videoEngine as? CompositionEngine
-                                engine?.clearSubtitles()
+                                videoEngine.clearSubtitles()
                                 segments.forEach { seg ->
-                                    engine?.addSubtitle(
+                                    videoEngine.addSubtitle(
                                         text = seg.text,
                                         startTimeMs = seg.startMs,
                                         endTimeMs = seg.endMs
@@ -237,7 +216,7 @@ class MainActivity : ComponentActivity() {
                         SubtitleScreen(
                             onBack = { navController.popBackStack() },
                             onSave = { text, style, color, posY ->
-                                (videoEngine as? CompositionEngine)?.addSubtitle(
+                                videoEngine.addSubtitle(
                                     text = text,
                                     color = color,
                                     positionY = posY / 100f
@@ -252,7 +231,7 @@ class MainActivity : ComponentActivity() {
                             onBack = { navController.popBackStack() },
                             onPickBackgroundMusic = {
                                 onMusicPicked = { uri ->
-                                    (videoEngine as? CompositionEngine)?.setBackgroundMusic(uri)
+                                    videoEngine.setBackgroundMusic(uri)
                                 }
                                 musicPickerLauncher.launch("audio/*")
                             }
@@ -266,7 +245,7 @@ class MainActivity : ComponentActivity() {
                             initialHeight = curH,
                             onBack = { navController.popBackStack() },
                             onApply = { w, h ->
-                                (videoEngine as? CompositionEngine)?.setOutputAspectRatio(w, h)
+                                videoEngine.setOutputAspectRatio(w, h)
                                 navController.popBackStack()
                             }
                         )
@@ -345,38 +324,11 @@ class MainActivity : ComponentActivity() {
         permissionLauncher.launch(permissions)
     }
 
-    private fun resolveFileName(uri: Uri): String {
-        return try {
-            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
-            } ?: uri.lastPathSegment ?: "Project.mp4"
-        } catch (_: Exception) {
-            uri.lastPathSegment ?: "Project.mp4"
-        }
-    }
-
     private fun saveCurrentProject() {
-        val engine = videoEngine as? CompositionEngine ?: return
-        val mainUri = engine.getMainVideoUri() ?: return
-        val timeline = engine.getTimeline()
-        val (trimStart, trimEnd) = engine.getMainTrimRange()
-        val (aw, ah) = engine.getOutputAspectRatio()
-
-        val saved = ProjectRepository.SavedProject(
-            id = currentProjectId,
-            name = "Project",
-            mainVideoUri = mainUri.toString(),
-            gameplayVideoUri = timeline.gameplayVideo?.uri?.toString(),
-            layout = timeline.layout.name,
-            aspectRatioW = aw,
-            aspectRatioH = ah,
-            trimStart = trimStart,
-            trimEnd = trimEnd,
-            bgMusicUri = engine.getBackgroundMusicUri()?.toString(),
-            bgMusicVolume = engine.getBackgroundMusicVolume(),
-            subtitles = timeline.subtitles.map { it.text },
-            createdAt = System.currentTimeMillis()
-        )
+        val saved = projectSessionCoordinator.buildSavedProject(
+            projectId = currentProjectId,
+            createdAt = System.currentTimeMillis(),
+        ) ?: return
         lifecycleScope.launch(Dispatchers.IO) { projectRepository.saveProject(saved) }
     }
 

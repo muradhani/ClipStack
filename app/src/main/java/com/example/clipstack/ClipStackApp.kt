@@ -2,6 +2,7 @@ package com.example.clipstack
 
 import android.app.Application
 import com.example.clipstack.core.renderer.CompositionEngine
+import com.example.clipstack.core.renderer.EditorEngine
 import com.example.clipstack.core.renderer.VideoEngine
 import com.example.clipstack.data.ProjectRepository
 import com.example.clipstack.data.SettingsRepository
@@ -13,10 +14,13 @@ import org.koin.dsl.module
 
 val appModule = module {
     // Use CompositionEngine for multi-track rendering
-    single<VideoEngine> { CompositionEngine(get()) }
+    single { CompositionEngine(get()) }
+    single<VideoEngine> { get<CompositionEngine>() }
+    single<EditorEngine> { get<CompositionEngine>() }
 
     single { ProjectRepository(get()) }
     single { SettingsRepository(get()) }
+    factory { ProjectSessionCoordinator(get(), get(), androidApplication().contentResolver) }
 
     factory { ExportViewModel(androidApplication(), get(), get()) }
 }

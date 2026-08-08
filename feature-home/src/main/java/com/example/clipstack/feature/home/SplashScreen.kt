@@ -23,19 +23,12 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.clipstack.common.ui.theme.*
-import kotlinx.coroutines.delay
 
 @Composable
 fun SplashScreen(
     onFinished: () -> Unit
 ) {
     val colors = LocalClipStackColors.current
-
-    // Auto-advance after 2.5 seconds
-    LaunchedEffect(Unit) {
-        delay(2500)
-        onFinished()
-    }
 
     // Animations
     val infiniteTransition = rememberInfiniteTransition(label = "splash")
@@ -54,6 +47,9 @@ fun SplashScreen(
         animationSpec = spring(dampingRatio = 0.45f, stiffness = 300f),
         label = "scale"
     )
+    LaunchedEffect(scale) {
+        if (scale >= 1f) onFinished()
+    }
 
     val dotAlpha by infiniteTransition.animateFloat(
         initialValue = 1f,

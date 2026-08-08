@@ -46,5 +46,7 @@ sealed interface EditorIntent {
     data object SubtitleTransformEnd : EditorIntent
 
     // Trim Mode
+    data object ApplyTrim : EditorIntent
     data class SetTrimMode(val enabled: Boolean) : EditorIntent
+    data class UpdateTrimPreview(val start: Float, val end: Float, val anchorToStart: Boolean) : EditorIntent
 }

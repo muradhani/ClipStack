@@ -54,6 +54,18 @@ class VideoExtractor(private val context: Context, private val uri: Uri) {
         extractor.seekTo(timeUs, mode)
     }
 
+    fun videoColorInfo(): VideoColorInfo {
+        val format = videoFormat
+        return VideoColorInfo(
+            colorStandard = format?.takeIf { it.containsKey(MediaFormat.KEY_COLOR_STANDARD) }
+                ?.getInteger(MediaFormat.KEY_COLOR_STANDARD),
+            colorRange = format?.takeIf { it.containsKey(MediaFormat.KEY_COLOR_RANGE) }
+                ?.getInteger(MediaFormat.KEY_COLOR_RANGE),
+            colorTransfer = format?.takeIf { it.containsKey(MediaFormat.KEY_COLOR_TRANSFER) }
+                ?.getInteger(MediaFormat.KEY_COLOR_TRANSFER),
+        )
+    }
+
     fun release() {
         extractor.release()
     }
