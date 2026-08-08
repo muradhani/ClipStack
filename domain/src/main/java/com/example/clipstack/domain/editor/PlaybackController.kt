@@ -16,6 +16,7 @@ interface PlaybackController {
     fun getDurationMs(): Long
 
     fun setMainTrimFraction(start: Float, end: Float)
+    fun getMainTrimRange(): Pair<Float, Float>
 
     fun getOutputAspectRatio(): Pair<Float, Float>
     fun setOutputAspectRatio(width: Float, height: Float)

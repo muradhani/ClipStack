@@ -18,6 +18,7 @@ abstract class BaseRenderer : VideoEngine {
 
     protected var eglCore: EglCore? = null
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var attachedSurface: Surface? = null
     private var surfaceReady = false
 
     @Volatile
@@ -38,11 +39,15 @@ abstract class BaseRenderer : VideoEngine {
         this.width = width
         this.height = height
         runOnGLThread {
+            if (attachedSurface == surface) return@runOnGLThread
+
             // Release existing surface first if re-attaching
             if (eglSurface != EGL14.EGL_NO_SURFACE) {
                 eglCore?.releaseSurface(eglSurface)
                 eglSurface = EGL14.EGL_NO_SURFACE
             }
+            attachedSurface = surface
+            
             if (eglCore == null) {
                 eglCore = EglCore()
             }
@@ -62,10 +67,16 @@ abstract class BaseRenderer : VideoEngine {
         }
     }
 
-    override fun detachSurface() {
+    override fun detachSurface(surface: Surface?) {
         runOnGLThread {
+            if (surface != null && attachedSurface != surface) {
+                // Ignore detach if it's for an old surface that was already replaced
+                return@runOnGLThread
+            }
+
             onSurfaceDestroyed()
             surfaceReady = false
+            attachedSurface = null
             eglCore?.let {
                 if (eglSurface != EGL14.EGL_NO_SURFACE) {
                     it.releaseSurface(eglSurface)

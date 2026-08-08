@@ -1,10 +1,13 @@
 package com.example.clipstack.feature.editor
 
+import android.net.Uri
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,6 +30,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MusicNote
@@ -38,9 +44,12 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -55,8 +64,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -69,6 +81,10 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.decode.VideoFrameDecoder
+import coil.request.ImageRequest
+import coil.request.videoFrameMillis
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -83,6 +99,7 @@ import com.example.clipstack.core.renderer.VideoEngine
 @Composable
 fun EditorScreen(
     videoEngine: VideoEngine,
+    videoUri: Uri?,
     onBack: () -> Unit,
     onExport: () -> Unit,
     onLayout: () -> Unit,
@@ -129,9 +146,10 @@ fun EditorScreen(
         }
     }
 
-    // Refresh state when returning to screen (e.g. from Aspect Ratio screen)
+    // Refresh state when returning to screen (e.g. from Aspect Ratio or Trim screen)
     LaunchedEffect(Unit) {
-        onIntent(EditorIntent.UpdateAspectRatio(0f, 0f)) // Trigger a refresh from engine
+        onIntent(EditorIntent.RefreshTrimState)
+        onIntent(EditorIntent.UpdateAspectRatio(0f, 0f))
     }
 
     val colors = LocalClipStackColors.current
@@ -155,13 +173,19 @@ fun EditorScreen(
             CircleButton(
                 size = 32.dp,
                 color = colors.s2,
-                onClick = onBack,
+                onClick = {
+                    if (state.isTrimMode) {
+                        onIntent(EditorIntent.SetTrimMode(false))
+                    } else {
+                        onBack()
+                    }
+                },
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = colors.tx, modifier = Modifier.size(18.dp))
             }
 
             Text(
-                text = projectTitle,
+                text = if (state.isTrimMode) "Trim Video" else projectTitle,
                 modifier = Modifier.weight(1f),
                 color = colors.tx,
                 fontWeight = FontWeight.SemiBold,
@@ -170,25 +194,36 @@ fun EditorScreen(
                 overflow = TextOverflow.Ellipsis,
             )
 
-            CircleButton(size = 32.dp, color = colors.s2, onClick = { onIntent(EditorIntent.Undo) }) {
-                Icon(Icons.Default.Undo, "Undo", tint = if (state.canUndo) colors.tx else colors.mu, modifier = Modifier.size(14.dp))
-            }
-            CircleButton(size = 32.dp, color = colors.s2, onClick = { onIntent(EditorIntent.Redo) }) {
-                Icon(Icons.Default.Redo, "Redo", tint = if (state.canRedo) colors.tx else colors.mu, modifier = Modifier.size(14.dp))
-            }
+            if (state.isTrimMode) {
+                TextButton(
+                    onClick = {
+                        onIntent(EditorIntent.SetTrimMode(false))
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = Violet)
+                ) {
+                    Text("Apply", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            } else {
+                CircleButton(size = 32.dp, color = colors.s2, onClick = { onIntent(EditorIntent.Undo) }) {
+                    Icon(Icons.Default.Undo, "Undo", tint = if (state.canUndo) colors.tx else colors.mu, modifier = Modifier.size(14.dp))
+                }
+                CircleButton(size = 32.dp, color = colors.s2, onClick = { onIntent(EditorIntent.Redo) }) {
+                    Icon(Icons.Default.Redo, "Redo", tint = if (state.canRedo) colors.tx else colors.mu, modifier = Modifier.size(14.dp))
+                }
 
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = Violet,
-                onClick = onExport,
-            ) {
-                Text(
-                    text = "Save",
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.sp,
-                )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Violet,
+                    onClick = onExport,
+                ) {
+                    Text(
+                        text = "Save",
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                    )
+                }
             }
         }
 
@@ -215,7 +250,7 @@ fun EditorScreen(
                 // Subtitle Bounding Box Overlay
                 val subtitlePos = state.activeSubtitlePos
                 val subtitleSize = state.activeSubtitleSize
-                if (state.isTransformingSubtitle && subtitlePos != null && subtitleSize != null) {
+                if (!state.isTrimMode && state.isTransformingSubtitle && subtitlePos != null && subtitleSize != null) {
                     androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
                         val centerX = subtitlePos.x * size.width
                         val centerY = subtitlePos.y * size.height
@@ -269,7 +304,7 @@ fun EditorScreen(
                                 val xFrac = down.position.x / size.width
                                 val yFrac = down.position.y / size.height
                                 
-                                if (viewModel.hitTestSubtitle(xFrac, yFrac)) {
+                                if (!state.isTrimMode && viewModel.hitTestSubtitle(xFrac, yFrac)) {
                                     // Potential Subtitle Interaction
                                     var hasMoved = false
                                     onIntent(EditorIntent.SubtitleTransformStart)
@@ -316,7 +351,6 @@ fun EditorScreen(
                         Surface(
                             shape = CircleShape,
                             color = Color.Black.copy(alpha = 0.45f),
-                            modifier = Modifier.clickable { onIntent(EditorIntent.TogglePlayPause) }
                         ) {
                             Box(
                                 modifier = Modifier.size(48.dp),
@@ -334,267 +368,491 @@ fun EditorScreen(
                 }
 
                 // Floating Aspect Ratio Button
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(12.dp),
-                    shape = RoundedCornerShape(50),
-                    color = Color.Black.copy(alpha = 0.5f),
-                    onClick = onAspectRatio,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                if (!state.isTrimMode) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(12.dp),
+                        shape = RoundedCornerShape(50),
+                        color = Color.Black.copy(alpha = 0.5f),
+                        onClick = onAspectRatio,
                     ) {
-                        Icon(
-                            Icons.Default.AspectRatio,
-                            "Aspect Ratio",
-                            tint = Color.White,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        val ratioLabel = when {
-                            kotlin.math.abs(state.aspectRatio - 9f/16f) < 0.05f -> "9:16"
-                            kotlin.math.abs(state.aspectRatio - 16f/9f) < 0.05f -> "16:9"
-                            kotlin.math.abs(state.aspectRatio - 1f) < 0.05f -> "1:1"
-                            kotlin.math.abs(state.aspectRatio - 4f/5f) < 0.05f -> "4:5"
-                            kotlin.math.abs(state.aspectRatio - 21f/9f) < 0.05f -> "21:9"
-                            kotlin.math.abs(state.aspectRatio - 4f/3f) < 0.05f -> "4:3"
-                            else -> "Custom"
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.AspectRatio,
+                                "Aspect Ratio",
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            val ratioLabel = when {
+                                kotlin.math.abs(state.aspectRatio - 9f/16f) < 0.05f -> "9:16"
+                                kotlin.math.abs(state.aspectRatio - 16f/9f) < 0.05f -> "16:9"
+                                kotlin.math.abs(state.aspectRatio - 1f) < 0.05f -> "1:1"
+                                kotlin.math.abs(state.aspectRatio - 4f/5f) < 0.05f -> "4:5"
+                                kotlin.math.abs(state.aspectRatio - 21f/9f) < 0.05f -> "21:9"
+                                kotlin.math.abs(state.aspectRatio - 4f/3f) < 0.05f -> "4:3"
+                                else -> "Custom"
+                            }
+                            Text(
+                                text = ratioLabel,
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
-                        Text(
-                            text = ratioLabel,
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        )
                     }
                 }
             }
         }
 
-        // ─── Playback Controls ───────────────────────────────────────
-        Column(
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // Progress row
+        // ─── Playback Controls or Precision Trim Controls ───────────────────
+        if (state.isTrimMode) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = formatTime(state.posInTrimMs),
-                    color = colors.mu,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Medium,
+                PrecisionButton(
+                    label = "-1f",
+                    icon = Icons.Default.Remove,
+                    onClick = {
+                        val newStart = (state.mainStart - 33f / state.durationMs.coerceAtLeast(1L)).coerceIn(0f, state.mainEnd - 0.05f)
+                        videoEngine.setMainTrimFraction(newStart, state.mainEnd)
+                        videoEngine.seekTo((newStart * state.durationMs).toLong(), videoOnly = true)
+                        onIntent(EditorIntent.RefreshTrimState)
+                    },
+                    colors = colors
                 )
-                Spacer(Modifier.width(8.dp))
 
-                // Interactive progress bar
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                        .pointerInput(Unit) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val w = size.width.toFloat().coerceAtLeast(1f)
-                                onIntent(EditorIntent.ScrubStart(down.position.x / w))
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = formatTime(state.trimDurationMs),
+                        color = colors.tx,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        text = "Selected duration",
+                        color = colors.mu,
+                        fontSize = 11.sp
+                    )
+                }
 
-                                try {
-                                    drag(down.id) { change ->
-                                        onIntent(EditorIntent.ScrubUpdate(change.position.x / w))
-                                        change.consume()
-                                    }
-                                } finally {
-                                    onIntent(EditorIntent.ScrubEnd)
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.CenterStart,
+                PrecisionButton(
+                    label = "+1f",
+                    icon = Icons.Default.Add,
+                    onClick = {
+                        val newEnd = (state.mainEnd + 33f / state.durationMs.coerceAtLeast(1L)).coerceIn(state.mainStart + 0.05f, 1f)
+                        videoEngine.setMainTrimFraction(state.mainStart, newEnd)
+                        videoEngine.seekTo((newEnd * state.durationMs).toLong(), videoOnly = true)
+                        onIntent(EditorIntent.RefreshTrimState)
+                    },
+                    colors = colors
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // Progress row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val clampedProgress = state.progress.coerceIn(0f, 1f)
-                    val thumbSize = 12.dp
-                    val thumbOffset = (maxWidth - thumbSize) * clampedProgress
+                    Text(
+                        text = formatTime(state.posInTrimMs),
+                        color = colors.mu,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.width(8.dp))
 
-                    // Track background
-                    Box(
+                    // Interactive progress bar
+                    BoxWithConstraints(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(colors.s3),
-                    )
-                    // Track fill
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(clampedProgress)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(Violet),
-                    )
-                    // Thumb
-                    Box(
-                        modifier = Modifier
-                            .offset(x = thumbOffset)
-                            .size(thumbSize)
-                            .clip(CircleShape)
-                            .background(Violet)
-                            .then(
-                                Modifier.background(
-                                    Color.White,
-                                    CircleShape,
-                                )
-                            ),
+                            .weight(1f)
+                            .height(40.dp)
+                            .pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                    onIntent(EditorIntent.ScrubStart(down.position.x / w))
+
+                                    try {
+                                        drag(down.id) { change ->
+                                            onIntent(EditorIntent.ScrubUpdate(change.position.x / w))
+                                            change.consume()
+                                        }
+                                    } finally {
+                                        onIntent(EditorIntent.ScrubEnd)
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.CenterStart,
                     ) {
+                        val clampedProgress = state.progress.coerceIn(0f, 1f)
+                        val thumbSize = 12.dp
+                        val thumbOffset = (maxWidth - thumbSize) * clampedProgress
+
+                        // Track background
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(2.dp)
-                                .clip(CircleShape)
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(colors.s3),
+                        )
+                        // Track fill
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(clampedProgress)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(50))
                                 .background(Violet),
                         )
+                        // Thumb
+                        Box(
+                            modifier = Modifier
+                                .offset(x = thumbOffset)
+                                .size(thumbSize)
+                                .clip(CircleShape)
+                                .background(Violet)
+                                .then(
+                                    Modifier.background(
+                                        Color.White,
+                                        CircleShape,
+                                    )
+                                ),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(2.dp)
+                                    .clip(CircleShape)
+                                    .background(Violet),
+                            )
+                        }
                     }
-                }
 
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = formatTime(state.trimDurationMs),
-                    color = colors.mu,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-
-            // Transport row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CircleButton(size = 36.dp, color = Color.Transparent, onClick = { onIntent(EditorIntent.SkipBack) }) {
-                    Icon(Icons.Default.SkipPrevious, "Rewind", tint = colors.mu, modifier = Modifier.size(18.dp))
-                }
-
-                Spacer(Modifier.width(24.dp))
-
-                CircleButton(
-                    size = 40.dp,
-                    color = Violet,
-                    onClick = { onIntent(EditorIntent.TogglePlayPause) },
-                ) {
-                    Icon(
-                        if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        if (state.isPlaying) "Pause" else "Play",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp),
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = formatTime(state.trimDurationMs),
+                        color = colors.mu,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
 
-                Spacer(Modifier.width(24.dp))
+                // Transport row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircleButton(size = 36.dp, color = Color.Transparent, onClick = { onIntent(EditorIntent.SkipBack) }) {
+                        Icon(Icons.Default.SkipPrevious, "Rewind", tint = colors.mu, modifier = Modifier.size(18.dp))
+                    }
 
-                CircleButton(size = 36.dp, color = Color.Transparent, onClick = { onIntent(EditorIntent.SkipForward) }) {
-                    Icon(Icons.Default.SkipNext, "Forward", tint = colors.mu, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(24.dp))
+
+                    CircleButton(
+                        size = 40.dp,
+                        color = Violet,
+                        onClick = { onIntent(EditorIntent.TogglePlayPause) },
+                    ) {
+                        Icon(
+                            if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            if (state.isPlaying) "Pause" else "Play",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+
+                    Spacer(Modifier.width(24.dp))
+
+                    CircleButton(size = 36.dp, color = Color.Transparent, onClick = { onIntent(EditorIntent.SkipForward) }) {
+                        Icon(Icons.Default.SkipNext, "Forward", tint = colors.mu, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
         }
 
-        // ─── Timeline Card ───────────────────────────────────────────
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-            val clampedProg = state.progress.coerceIn(0f, 1f)
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = colors.s1,
-                shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+        // ─── Timeline Card or Trimmer Bar ───────────────────────────
+        if (state.isTrimMode) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
+                // Precision times
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = formatTimePrecision((state.mainStart * state.durationMs).toLong()),
+                        color = colors.tx,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        text = formatTimePrecision((state.mainEnd * state.durationMs).toLong()),
+                        color = colors.tx,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+
+                Spacer(Modifier.height(4.dp))
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .height(60.dp)
                 ) {
-                    // Tracks (determine the height)
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TimelineTrack("MAIN VIDEO", projectTitle, Violet,
-                            track = com.example.clipstack.domain.editor.TrackType.MAIN,
-                            startFraction = state.mainStart, endFraction = state.mainEnd,
-                            isDragging = state.isDragging && state.activeDragTrack == com.example.clipstack.domain.editor.TrackType.MAIN,
-                            durationMs = state.durationMs,
-                            onIntent = onIntent,
-                        )
-                        if (state.hasGameplay) {
-                            TimelineTrack("GAMEPLAY", "Gameplay overlay", Green,
-                                track = com.example.clipstack.domain.editor.TrackType.GAME,
-                                startFraction = state.gameStart, endFraction = state.gameEnd,
-                                isDragging = state.isDragging && state.activeDragTrack == com.example.clipstack.domain.editor.TrackType.GAME,
-                                durationMs = state.durationMs,
-                                onIntent = onIntent,
-                            )
+                    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                        val trackWidth = maxWidth
+                        val trackWidthPx = with(androidx.compose.ui.platform.LocalDensity.current) { trackWidth.toPx() }
+
+                        // Thumbnails background
+                        if (videoUri != null) {
+                            Row(modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))) {
+                                repeat(10) { index ->
+                                    val frameMs = (state.durationMs * index / 10)
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(LocalContext.current)
+                                            .data(videoUri)
+                                            .decoderFactory(VideoFrameDecoder.Factory())
+                                            .videoFrameMillis(frameMs)
+                                            .crossfade(true)
+                                            .build(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.weight(1f).fillMaxHeight()
+                                    )
+                                }
+                            }
                         }
-                        if (state.hasSubs) {
-                            TimelineTrack("SUBTITLES", "Text overlay", Amber,
-                                track = com.example.clipstack.domain.editor.TrackType.SUB,
-                                startFraction = state.subStart, endFraction = state.subEnd,
-                                isDragging = state.isDragging && state.activeDragTrack == com.example.clipstack.domain.editor.TrackType.SUB,
-                                durationMs = state.durationMs,
-                                onIntent = onIntent,
+
+                        // Overlay for unselected regions
+                        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                            val startX = size.width * state.mainStart
+                            val endX = size.width * state.mainEnd
+                            
+                            // Left dim
+                            drawRect(
+                                color = Color.Black.copy(alpha = 0.6f),
+                                size = size.copy(width = startX)
                             )
+                            // Right dim
+                            drawRect(
+                                color = Color.Black.copy(alpha = 0.6f),
+                                topLeft = androidx.compose.ui.geometry.Offset(endX, 0f),
+                                size = size.copy(width = size.width - endX)
+                            )
+                            
+                            // Selection border
+                            drawRect(
+                                color = Violet,
+                                topLeft = androidx.compose.ui.geometry.Offset(startX, 0f),
+                                size = androidx.compose.ui.geometry.Size(endX - startX, size.height),
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx())
+                            )
+
+                            // Playhead indicator
+                            val playheadX = (state.currentTimeMs.toFloat() / state.durationMs.coerceAtLeast(1L).toFloat()) * size.width
+                            if (playheadX in 0f..size.width) {
+                                drawLine(
+                                    color = Color.White,
+                                    start = androidx.compose.ui.geometry.Offset(playheadX, 0f),
+                                    end = androidx.compose.ui.geometry.Offset(playheadX, size.height),
+                                    strokeWidth = 2.dp.toPx()
+                                )
+                            }
+                        }
+
+                        // Interactive handles
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            // Start handle
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .width(24.dp)
+                                    .offset(x = trackWidth * state.mainStart - 12.dp)
+                                    .background(Violet, RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
+                                    .pointerInput(Unit) {
+                                        detectDragGestures(
+                                            onDragStart = { 
+                                                if (state.isPlaying) onIntent(EditorIntent.TogglePlayPause)
+                                            },
+                                            onDragEnd = { },
+                                            onDragCancel = { }
+                                        ) { change, dragAmount ->
+                                            val delta = dragAmount.x / trackWidthPx
+                                            val newStart = (state.mainStart + delta).coerceIn(0f, state.mainEnd - 0.05f)
+                                            videoEngine.setMainTrimFraction(newStart, state.mainEnd)
+                                            videoEngine.seekTo((newStart * state.durationMs).toLong(), videoOnly = true)
+                                            onIntent(EditorIntent.RefreshTrimState)
+                                            change.consume()
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(modifier = Modifier.width(3.dp).height(16.dp).background(Color.White.copy(alpha = 0.5f)))
+                            }
+
+                            // End handle
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .width(24.dp)
+                                    .offset(x = trackWidth * state.mainEnd - 12.dp)
+                                    .background(Violet, RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
+                                    .pointerInput(Unit) {
+                                        detectDragGestures(
+                                            onDragStart = { 
+                                                if (state.isPlaying) onIntent(EditorIntent.TogglePlayPause)
+                                            },
+                                            onDragEnd = { },
+                                            onDragCancel = { }
+                                        ) { change, dragAmount ->
+                                            val delta = dragAmount.x / trackWidthPx
+                                            val newEnd = (state.mainEnd + delta).coerceIn(state.mainStart + 0.05f, 1f)
+                                            videoEngine.setMainTrimFraction(state.mainStart, newEnd)
+                                            videoEngine.seekTo((newEnd * state.durationMs).toLong(), videoOnly = true)
+                                            onIntent(EditorIntent.RefreshTrimState)
+                                            change.consume()
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(modifier = Modifier.width(3.dp).height(16.dp).background(Color.White.copy(alpha = 0.5f)))
+                            }
                         }
                     }
+                }
+            }
+        } else {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                val clampedProg = state.progress.coerceIn(0f, 1f)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.s1,
+                    shadowElevation = if (colors.isDark) 0.dp else 2.dp,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        // Tracks (determine the height)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TimelineTrack("MAIN VIDEO", projectTitle, Violet,
+                                track = com.example.clipstack.domain.editor.TrackType.MAIN,
+                                startFraction = state.mainStart, endFraction = state.mainEnd,
+                                isDragging = false,
+                                durationMs = state.durationMs,
+                                isEditable = false,
+                                onIntent = onIntent,
+                            )
+                            if (state.hasGameplay) {
+                                TimelineTrack("GAMEPLAY", "Gameplay overlay", Green,
+                                    track = com.example.clipstack.domain.editor.TrackType.GAME,
+                                    startFraction = state.gameStart, endFraction = state.gameEnd,
+                                    isDragging = false,
+                                    durationMs = state.durationMs,
+                                    isEditable = false,
+                                    onIntent = onIntent,
+                                )
+                            }
+                            if (state.hasSubs) {
+                                TimelineTrack("SUBTITLES", "Text overlay", Amber,
+                                    track = com.example.clipstack.domain.editor.TrackType.SUB,
+                                    startFraction = state.subStart, endFraction = state.subEnd,
+                                    isDragging = false,
+                                    durationMs = state.durationMs,
+                                    isEditable = false,
+                                    onIntent = onIntent,
+                                )
+                            }
+                        }
 
-                    // Playhead overlay — aligned to the track bars (after 64dp label + 8dp gap)
-                    BoxWithConstraints(modifier = Modifier.matchParentSize()) {
-                        val trackStart = 72.dp // 64dp label + 8dp spacing
-                        val trackWidth = maxWidth - trackStart
-                        val playheadX = trackStart + trackWidth * clampedProg
-                        Box(
-                            modifier = Modifier
-                                .offset(x = playheadX - 1.dp)
-                                .width(2.dp)
-                                .fillMaxHeight()
-                                .background(Cyan.copy(alpha = 0.9f)),
-                        )
-                        // Diamond at the top of the tracks
-                        Box(
-                            modifier = Modifier
-                                .offset(x = playheadX - 4.dp, y = (-2).dp)
-                                .size(8.dp)
-                                .rotate(45f)
-                                .background(Cyan),
-                        )
+                        // Playhead overlay — aligned to the track bars (after 64dp label + 8dp gap)
+                        BoxWithConstraints(modifier = Modifier.matchParentSize()) {
+                            val trackStart = 72.dp // 64dp label + 8dp spacing
+                            val trackWidth = maxWidth - trackStart
+                            val playheadX = trackStart + trackWidth * clampedProg
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = playheadX - 1.dp)
+                                    .width(2.dp)
+                                    .fillMaxHeight()
+                                    .background(Cyan.copy(alpha = 0.9f)),
+                            )
+                            // Diamond at the top of the tracks
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = playheadX - 4.dp, y = (-2).dp)
+                                    .size(8.dp)
+                                    .rotate(45f)
+                                    .background(Cyan),
+                            )
+                        }
                     }
                 }
             }
         }
 
         // ─── Bottom Toolbar ──────────────────────────────────────────
-        Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp, top = 8.dp)) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = colors.s1,
-                shadowElevation = if (colors.isDark) 0.dp else 4.dp,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceAround,
-                    verticalAlignment = Alignment.CenterVertically,
+        if (!state.isTrimMode) {
+            Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp, top = 8.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = colors.s1,
+                    shadowElevation = if (colors.isDark) 0.dp else 4.dp,
                 ) {
-                    ToolItem(Icons.Default.Layers, "Layout", colors.mu, onClick = onLayout)
-                    ToolItem(Icons.Default.Videocam, "Gameplay", colors.mu, onClick = onGameplay)
-                    ToolItem(Icons.Default.TextFields, "Subtitles", colors.mu, onClick = onSubtitles)
-                    ToolItem(Icons.Default.MusicNote, "Audio", colors.mu, onClick = onAudio)
-                    ToolItem(
-                        Icons.Default.FileDownload, "Export",
-                        tint = Color.White,
-                        highlighted = true,
-                        onClick = onExport,
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceAround,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ToolItem(
+                            Icons.Default.ContentCut, 
+                            "Trim", 
+                            colors.mu, 
+                            highlighted = state.isTrimMode,
+                            onClick = { onIntent(EditorIntent.SetTrimMode(true)) }
+                        )
+                        ToolItem(Icons.Default.Layers, "Layout", colors.mu, onClick = onLayout)
+                        ToolItem(Icons.Default.Videocam, "Gameplay", colors.mu, onClick = onGameplay)
+                        ToolItem(Icons.Default.TextFields, "Subtitles", colors.mu, onClick = onSubtitles)
+                        ToolItem(Icons.Default.MusicNote, "Audio", colors.mu, onClick = onAudio)
+                        ToolItem(
+                            Icons.Default.FileDownload, "Export",
+                            tint = Color.White,
+                            highlighted = true,
+                            onClick = onExport,
+                        )
+                    }
                 }
             }
+        } else {
+            // Extra bottom padding in trim mode to avoid nav bar overlap if navigationBarsPadding is not enough
+            Spacer(Modifier.height(16.dp))
         }
     }
 }
@@ -611,6 +869,7 @@ private fun TimelineTrack(
     endFraction: Float,
     isDragging: Boolean,
     durationMs: Long = 0L,
+    isEditable: Boolean = true,
     onIntent: (EditorIntent) -> Unit,
 ) {
     val colors = LocalClipStackColors.current
@@ -640,8 +899,8 @@ private fun TimelineTrack(
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
-                    .height(32.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .height(24.dp)
+                    .clip(RoundedCornerShape(6.dp))
                     .background(color.copy(alpha = 0.10f))
                     .pointerInput(Unit) {
                         val trackW = size.width.toFloat()
@@ -651,17 +910,28 @@ private fun TimelineTrack(
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val touchFraction = (down.position.x / trackW).coerceIn(0f, 1f)
 
-                            curOnIntent(
-                                EditorIntent.TrackDragStart(curTrack, touchFraction, thresholdFraction)
-                            )
+                            if (isEditable) {
+                                curOnIntent(
+                                    EditorIntent.TrackDragStart(curTrack, touchFraction, thresholdFraction)
+                                )
 
-                            drag(down.id) { change ->
-                                val frac = (change.position.x / trackW).coerceIn(0f, 1f)
-                                curOnIntent(EditorIntent.TrackDragUpdate(curTrack, frac))
-                                change.consume()
+                                drag(down.id) { change ->
+                                    val frac = (change.position.x / trackW).coerceIn(0f, 1f)
+                                    curOnIntent(EditorIntent.TrackDragUpdate(curTrack, frac))
+                                    change.consume()
+                                }
+
+                                curOnIntent(EditorIntent.TrackDragEnd(curTrack))
+                            } else {
+                                // Not editable? Acts as a seeker
+                                curOnIntent(EditorIntent.ScrubStart(touchFraction))
+                                drag(down.id) { change ->
+                                    val frac = (change.position.x / trackW).coerceIn(0f, 1f)
+                                    curOnIntent(EditorIntent.ScrubUpdate(frac))
+                                    change.consume()
+                                }
+                                curOnIntent(EditorIntent.ScrubEnd)
                             }
-
-                            curOnIntent(EditorIntent.TrackDragEnd(curTrack))
                         }
                     },
             ) {
@@ -672,10 +942,10 @@ private fun TimelineTrack(
                 Box(
                     modifier = Modifier
                         .offset(x = clipStartDp)
-                        .width(clipWidthDp.coerceAtLeast(8.dp))
+                        .width(clipWidthDp.coerceAtLeast(4.dp))
                         .fillMaxHeight()
                         .padding(vertical = 2.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(4.dp))
                         .background(color),
                 ) {
                     // Clip name text
@@ -683,7 +953,7 @@ private fun TimelineTrack(
                         text = clipName,
                         modifier = Modifier
                             .align(Alignment.CenterStart)
-                            .padding(start = 14.dp, end = 14.dp),
+                            .padding(start = if (isEditable) 14.dp else 8.dp, end = 8.dp),
                         color = Color.White,
                         fontSize = 8.sp,
                         fontFamily = FontFamily.Monospace,
@@ -692,37 +962,39 @@ private fun TimelineTrack(
                         overflow = TextOverflow.Ellipsis,
                     )
 
-                    // Left handle grip
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .padding(start = 3.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        repeat(3) {
-                            Box(
-                                modifier = Modifier
-                                    .size(width = 2.dp, height = 6.dp)
-                                    .clip(RoundedCornerShape(1.dp))
-                                    .background(Color.White.copy(alpha = 0.55f)),
-                            )
+                    if (isEditable) {
+                        // Left handle grip
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .padding(start = 3.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            repeat(3) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 2.dp, height = 6.dp)
+                                        .clip(RoundedCornerShape(1.dp))
+                                        .background(Color.White.copy(alpha = 0.55f)),
+                                )
+                            }
                         }
-                    }
 
-                    // Right handle grip
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 3.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        repeat(3) {
-                            Box(
-                                modifier = Modifier
-                                    .size(width = 2.dp, height = 6.dp)
-                                    .clip(RoundedCornerShape(1.dp))
-                                    .background(Color.White.copy(alpha = 0.55f)),
-                            )
+                        // Right handle grip
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .padding(end = 3.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            repeat(3) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 2.dp, height = 6.dp)
+                                        .clip(RoundedCornerShape(1.dp))
+                                        .background(Color.White.copy(alpha = 0.55f)),
+                                )
+                            }
                         }
                     }
                 }
@@ -808,9 +1080,41 @@ private fun CircleButton(
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
+@Composable
+private fun PrecisionButton(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    colors: com.example.clipstack.common.ui.theme.ClipStackColors
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = colors.s2,
+        modifier = Modifier.height(40.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(icon, null, tint = colors.tx, modifier = Modifier.size(16.dp))
+            Text(label, color = colors.tx, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
 private fun formatTime(ms: Long): String {
     val totalSeconds = (ms / 1000).toInt().coerceAtLeast(0)
     val minutes = totalSeconds / 60
     val seconds = totalSeconds % 60
     return "$minutes:${seconds.toString().padStart(2, '0')}"
+}
+
+private fun formatTimePrecision(ms: Long): String {
+    val totalSeconds = (ms / 1000).toInt().coerceAtLeast(0)
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    val millis = (ms % 1000) / 10
+    return "$minutes:${seconds.toString().padStart(2, '0')}.${millis.toString().padStart(2, '0')}"
 }

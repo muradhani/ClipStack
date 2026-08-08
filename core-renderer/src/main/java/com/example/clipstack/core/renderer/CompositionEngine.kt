@@ -84,7 +84,15 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         mainTrimStartFrac = 0f
         mainTrimEndFrac = 1f
         
-        updateTimeline(timeline.copy(mainVideo = VideoClip(UUID.randomUUID().toString(), uri, 0, 0, 0)))
+        // Pre-extract duration so getDurationMs() is useful immediately
+        val extractor = com.example.clipstack.core.media.VideoExtractor(context, uri)
+        val durationUs = try {
+            extractor.videoFormat?.getLong(android.media.MediaFormat.KEY_DURATION) ?: 0L
+        } catch (_: Exception) { 0L }
+        val durMs = durationUs / 1000L
+        extractor.release()
+
+        updateTimeline(timeline.copy(mainVideo = VideoClip(UUID.randomUUID().toString(), uri, durMs, 0, 0)))
         initAudioPlayer(uri)
     }
 
@@ -254,6 +262,8 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
             startPos = trimStartMs
         }
         startPlaybackAt(startPos)
+        // Force an immediate frame to show we started
+        renderFrame()
     }
 
     override fun playFrom(positionMs: Long) {
@@ -274,9 +284,13 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         _isPlaying = true
         pendingVideoSeekUs = positionMs * 1000L
         
-        // Reset wall-clock tracking — will be re-anchored in doStart
+        // Anchor wall-clock tracking immediately so visual playback starts
+        // even if audio initialization is delayed or fails.
         _playbackOriginMs = positionMs
-        _playbackOriginNano = 0L
+        _playbackOriginNano = System.nanoTime()
+
+        // Force a re-render immediately to update visual to the start position
+        runOnGLThread { renderFrame() }
 
         val ap = audioPlayer ?: return
 
@@ -285,8 +299,6 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
             if (_isPlaying && !_audioStarted) {
                 try {
                     // Anchor wall-clock tracking to the INTENDED position.
-                    // This prevents the "1 second jump" caused by MediaPlayer 
-                    // keyframe snapping or stale currentPosition values.
                     _playbackOriginMs = positionMs
                     _playbackOriginNano = System.nanoTime()
                     
@@ -298,29 +310,23 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
             }
         }
 
-        // Optimize: If we are already at the target position (likely from scrubbing),
-        // don't trigger another seek which causes keyframe snapping jumps.
-        val currentPos = try { ap.currentPosition.toLong() } catch (_: Exception) { -1L }
-        if (Math.abs(currentPos - positionMs) < 100) {
+        // Always seek audio player to be sure it's in sync, especially after trim changes.
+        // The previous optimization check against currentPosition was unreliable.
+        ap.setOnSeekCompleteListener { mp ->
+            mp.setOnSeekCompleteListener(null)
+            audioStartRunnable?.let { mainHandler.removeCallbacks(it) }
             doStart()
-        } else {
-            // Listener fires after seekTo completes → start audio
-            ap.setOnSeekCompleteListener { mp ->
-                mp.setOnSeekCompleteListener(null)
-                audioStartRunnable?.let { mainHandler.removeCallbacks(it) }
-                doStart()
-            }
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                ap.seekTo(positionMs, MediaPlayer.SEEK_CLOSEST)
-            } else {
-                ap.seekTo(positionMs.toInt())
-            }
-
-            // Fallback: if listener doesn't fire within 250ms, start anyway.
-            val fallback = Runnable { doStart() }
-            audioStartRunnable = fallback
-            mainHandler.postDelayed(fallback, 250)
         }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            ap.seekTo(positionMs, MediaPlayer.SEEK_CLOSEST)
+        } else {
+            ap.seekTo(positionMs.toInt())
+        }
+
+        // Fallback: if listener doesn't fire within 250ms, start anyway.
+        val fallback = Runnable { doStart() }
+        audioStartRunnable = fallback
+        mainHandler.postDelayed(fallback, 300)
     }
 
     override fun pause() {
@@ -341,9 +347,16 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     override fun seekTo(positionMs: Long, videoOnly: Boolean) {
         _positionMs = positionMs
         pendingVideoSeekUs = positionMs * 1000L
+        
+        if (_isPlaying) {
+            // Re-anchor wall-clock to the new seek position immediately
+            _playbackOriginMs = positionMs
+            _playbackOriginNano = System.nanoTime()
+        }
+
         // Also seek audio player so it's in sync when playback resumes.
         // This is silent — the player is paused during scrubbing.
-        if (!_isPlaying && !videoOnly) {
+        if (!videoOnly) {
             try { audioPlayer?.seekTo(positionMs.toInt()) } catch (_: Exception) {}
         }
     }
@@ -351,17 +364,33 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     override fun isPlaying(): Boolean = _isPlaying
 
     override fun getCurrentPositionMs(): Long {
-        if (_isPlaying && _playbackOriginNano > 0) {
+        val dur = getDurationMs()
+        val pos = if (_isPlaying && _playbackOriginNano > 0) {
             val elapsed = (System.nanoTime() - _playbackOriginNano) / 1_000_000
-            return (_playbackOriginMs + elapsed).coerceAtMost(getDurationMs())
+            _playbackOriginMs + elapsed
+        } else {
+            _positionMs
         }
-        return _positionMs
+        
+        // Clamp to file duration, but NOT trim range yet (so UI can see full seek bar)
+        return if (dur > 0) pos.coerceIn(0L, dur) else pos
     }
 
-    override fun getDurationMs(): Long = try {
-        val d = audioPlayer?.duration?.toLong() ?: 0L
-        if (d < 0) 0L else d
-    } catch (e: Exception) { 0L }
+    override fun getDurationMs(): Long {
+        // Primary source: Audio player
+        val apDur = try {
+            val d = audioPlayer?.duration?.toLong() ?: 0L
+            if (d < 0) 0L else d
+        } catch (e: Exception) { 0L }
+        
+        if (apDur > 0) return apDur
+        
+        // Secondary source: Main video metadata
+        val mainDur = timeline.mainVideo?.durationMs ?: 0L
+        if (mainDur > 0) return mainDur
+        
+        return 0L
+    }
 
     override fun setMainTrimFraction(start: Float, end: Float) {
         mainTrimStartFrac = start.coerceIn(0f, 1f)
@@ -485,14 +514,22 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         // Auto-stop at trim end
         if (_isPlaying && _playbackOriginNano > 0) {
             val dur = getDurationMs()
-            if (dur > 0) {
+            if (dur > 100) { // Only stop if we have a valid duration
                 val trimEndMs = (mainTrimEndFrac * dur).toLong()
-                if (currentMs >= trimEndMs) {
+                val trimStartMs = (mainTrimStartFrac * dur).toLong()
+                
+                // If we drifted past the end OR the start (e.g. after a reverse seek)
+                // Use a larger buffer (800ms) for start-drift to avoid false positives
+                if (currentMs >= trimEndMs || (currentMs < trimStartMs - 1200 && _isPlaying)) {
                     _isPlaying = false
                     _audioStarted = false
                     _playbackOriginNano = 0
-                    _positionMs = trimEndMs
-                    try { audioPlayer?.pause() } catch (_: Exception) {}
+                    _positionMs = if (currentMs >= trimEndMs) trimEndMs else trimStartMs
+                    
+                    try { 
+                        audioPlayer?.pause()
+                        audioPlayer?.seekTo(_positionMs.toInt()) 
+                    } catch (_: Exception) {}
                     try { bgMusicPlayer?.pause() } catch (_: Exception) {}
                 }
             }
@@ -634,7 +671,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
 
     fun getMainVideoUri(): Uri? = mainVideoUri
 
-    fun getTrimRange(): Pair<Float, Float> = mainTrimStartFrac to mainTrimEndFrac
+    override fun getMainTrimRange(): Pair<Float, Float> = mainTrimStartFrac to mainTrimEndFrac
 
     // ─── Aspect Ratio ────────────────────────────────────────────
 

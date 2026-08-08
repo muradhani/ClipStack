@@ -211,6 +211,7 @@ class MainActivity : ComponentActivity() {
                             onAudio = { navController.navigate("audio") },
                             onAspectRatio = { navController.navigate("aspect_ratio") },
                             projectTitle = videoFileName,
+                            videoUri = currentVideoUri
                         )
                     }
                     composable("transcription") {
@@ -273,7 +274,7 @@ class MainActivity : ComponentActivity() {
                     composable("export") {
                         val exportViewModel: ExportViewModel by inject()
                         val durationMs = videoEngine.getDurationMs()
-                        val (trimStart, trimEnd) = (videoEngine as? CompositionEngine)?.getTrimRange() ?: (0f to 1f)
+                        val (trimStart, trimEnd) = videoEngine.getMainTrimRange()
                         val trimmedDurationMs = ((trimEnd - trimStart) * durationMs).toLong()
                         ExportScreen(
                             viewModel = exportViewModel,
@@ -358,7 +359,7 @@ class MainActivity : ComponentActivity() {
         val engine = videoEngine as? CompositionEngine ?: return
         val mainUri = engine.getMainVideoUri() ?: return
         val timeline = engine.getTimeline()
-        val (trimStart, trimEnd) = engine.getTrimRange()
+        val (trimStart, trimEnd) = engine.getMainTrimRange()
         val (aw, ah) = engine.getOutputAspectRatio()
 
         val saved = ProjectRepository.SavedProject(

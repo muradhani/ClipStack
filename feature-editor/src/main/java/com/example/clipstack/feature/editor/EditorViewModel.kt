@@ -58,6 +58,7 @@ class EditorViewModel(
             EditorIntent.Redo            -> handleRedo()
 
             is EditorIntent.UpdateAspectRatio -> handleUpdateAspectRatio(intent.width, intent.height)
+            EditorIntent.RefreshTrimState     -> handleRefreshTrimState()
 
             is EditorIntent.ScrubStart   -> handleScrubStart(intent.fraction)
             is EditorIntent.ScrubUpdate  -> handleScrubUpdate(intent.fraction)
@@ -70,6 +71,8 @@ class EditorViewModel(
             is EditorIntent.SubtitleTransformStart -> handleSubtitleTransformStart()
             is EditorIntent.SubtitleTransform      -> handleSubtitleTransform(intent.deltaX, intent.deltaY, intent.scaleFactor)
             is EditorIntent.SubtitleTransformEnd   -> handleSubtitleTransformEnd()
+
+            is EditorIntent.SetTrimMode -> handleSetTrimMode(intent.enabled)
         }
     }
 
@@ -192,6 +195,21 @@ class EditorViewModel(
         }
     }
 
+    private fun handleRefreshTrimState() {
+        val (start, end) = playbackController.getMainTrimRange()
+        val pos = playbackController.getCurrentPositionMs()
+        val dur = playbackController.getDurationMs()
+        reduce {
+            copy(
+                mainStart = start,
+                mainEnd = end,
+                currentTimeMs = pos,
+                durationMs = dur,
+                progress = if (dur > 0) pos.toFloat() / dur.toFloat() else 0f
+            )
+        }
+    }
+
     private fun handleUpdateAspectRatio(width: Float, height: Float) {
         if (width > 0 && height > 0) {
             playbackController.setOutputAspectRatio(width, height)
@@ -278,6 +296,14 @@ class EditorViewModel(
 
     private fun handleSubtitleTransformEnd() {
         reduce { copy(isTransformingSubtitle = false, activeSubtitlePos = null, activeSubtitleSize = null) }
+    }
+
+    private fun handleSetTrimMode(enabled: Boolean) {
+        reduce { copy(isTrimMode = enabled) }
+        if (!enabled) {
+            // Re-sync engine state when exiting trim mode
+            handleRefreshTrimState()
+        }
     }
 
     fun hitTestSubtitle(x: Float, y: Float): Boolean {

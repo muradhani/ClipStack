@@ -23,6 +23,9 @@ sealed interface EditorIntent {
     // Aspect Ratio
     data class UpdateAspectRatio(val width: Float, val height: Float) : EditorIntent
 
+    // Refresh state from engine
+    data object RefreshTrimState : EditorIntent
+
     // Timeline-track drag gestures (replaces per-track UpdateStart/End/DragEnd)
     data class TrackDragStart(
         val track: TrackType,
@@ -41,4 +44,7 @@ sealed interface EditorIntent {
     data object SubtitleTransformStart : EditorIntent
     data class SubtitleTransform(val deltaX: Float, val deltaY: Float, val scaleFactor: Float) : EditorIntent
     data object SubtitleTransformEnd : EditorIntent
+
+    // Trim Mode
+    data class SetTrimMode(val enabled: Boolean) : EditorIntent
 }

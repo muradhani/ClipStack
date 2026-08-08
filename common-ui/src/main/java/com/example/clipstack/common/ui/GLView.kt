@@ -42,13 +42,13 @@ fun GLView(
             }
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
-                engine.detachSurface()
+                engine.detachSurface(holder.surface)
             }
         }
         surfaceView.holder.addCallback(callback)
         onDispose {
             surfaceView.holder.removeCallback(callback)
-            engine.detachSurface()
+            engine.detachSurface(surfaceView.holder.surface)
         }
     }
 
