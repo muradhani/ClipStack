@@ -16,6 +16,7 @@ interface VideoEngine : PlaybackController {
     fun attachSurface(surface: Surface, width: Int, height: Int)
     fun detachSurface()
     fun loadVideo(uri: Uri)
+    fun reset()
     fun renderFrame()
     fun renderFrame(timestampNs: Long)
     fun release()
@@ -33,6 +34,11 @@ interface VideoEngine : PlaybackController {
     override fun setOutputAspectRatio(width: Float, height: Float)
     override fun hasGameplayVideo(): Boolean = false
     override fun hasSubtitles(): Boolean = false
+
+    override fun updateSubtitleTransform(deltaX: Float, deltaY: Float, scaleFactor: Float) {}
+    override fun hitTestSubtitle(x: Float, y: Float): Boolean = false
+    override fun getActiveSubtitlePos(): Pair<Float, Float>? = null
+    override fun getActiveSubtitleSize(): Pair<Float, Float>? = null
 
     override fun syncPlaybackWithAudio() {}
 

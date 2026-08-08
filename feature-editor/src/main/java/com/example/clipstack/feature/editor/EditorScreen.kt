@@ -62,6 +62,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -208,17 +212,111 @@ fun EditorScreen(
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                // Play/pause overlay
+                // Subtitle Bounding Box Overlay
+                val subtitlePos = state.activeSubtitlePos
+                val subtitleSize = state.activeSubtitleSize
+                if (state.isTransformingSubtitle && subtitlePos != null && subtitleSize != null) {
+                    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                        val centerX = subtitlePos.x * size.width
+                        val centerY = subtitlePos.y * size.height
+                        
+                        // Use actual dimensions from engine with zero extra padding
+                        val rectWidth = subtitleSize.width * size.width
+                        val rectHeight = subtitleSize.height * size.height
+                        
+                        drawRect(
+                            color = Violet.copy(alpha = 0.6f),
+                            topLeft = androidx.compose.ui.geometry.Offset(centerX - rectWidth/2, centerY - rectHeight/2),
+                            size = androidx.compose.ui.geometry.Size(rectWidth, rectHeight),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                width = 2.dp.toPx(),
+                                pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f)
+                            )
+                        )
+                        
+                        // Draw corner handles
+                        val handleSize = 6.dp.toPx()
+                        val corners = listOf(
+                            androidx.compose.ui.geometry.Offset(centerX - rectWidth/2, centerY - rectHeight/2),
+                            androidx.compose.ui.geometry.Offset(centerX + rectWidth/2, centerY - rectHeight/2),
+                            androidx.compose.ui.geometry.Offset(centerX - rectWidth/2, centerY + rectHeight/2),
+                            androidx.compose.ui.geometry.Offset(centerX + rectWidth/2, centerY + rectHeight/2)
+                        )
+                        
+                        corners.forEach { corner ->
+                            drawCircle(
+                                color = Color.White,
+                                radius = handleSize,
+                                center = corner
+                            )
+                            drawCircle(
+                                color = Violet,
+                                radius = handleSize,
+                                center = corner,
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx())
+                            )
+                        }
+                    }
+                }
+
+                // Gesture overlay (Tap to play/pause, Drag/Pinch for Subtitles, Tap to Edit)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clickable { onIntent(EditorIntent.TogglePlayPause) },
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val xFrac = down.position.x / size.width
+                                val yFrac = down.position.y / size.height
+                                
+                                if (viewModel.hitTestSubtitle(xFrac, yFrac)) {
+                                    // Potential Subtitle Interaction
+                                    var hasMoved = false
+                                    onIntent(EditorIntent.SubtitleTransformStart)
+                                    
+                                    try {
+                                        do {
+                                            val event = awaitPointerEvent()
+                                            val zoom = event.calculateZoom()
+                                            val pan = event.calculatePan()
+                                            
+                                            if (zoom != 1f || pan.x != 0f || pan.y != 0f) {
+                                                hasMoved = true
+                                                val deltaX = pan.x / size.width
+                                                val deltaY = pan.y / size.height
+                                                onIntent(EditorIntent.SubtitleTransform(deltaX, deltaY, zoom))
+                                                event.changes.forEach { it.consume() }
+                                            }
+                                        } while (event.changes.any { it.pressed })
+                                    } finally {
+                                        onIntent(EditorIntent.SubtitleTransformEnd)
+                                    }
+                                    
+                                    // If it was just a tap (no drag/zoom), open the editor
+                                    if (!hasMoved) {
+                                        onSubtitles()
+                                    }
+                                } else {
+                                    // Normal screen interaction (Play/Pause)
+                                    var isMoved = false
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        if (event.calculatePan() != androidx.compose.ui.geometry.Offset.Zero) isMoved = true
+                                    } while (event.changes.any { it.pressed })
+                                    
+                                    if (!isMoved) {
+                                        onIntent(EditorIntent.TogglePlayPause)
+                                    }
+                                }
+                            }
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     if (!state.isPlaying) {
                         Surface(
                             shape = CircleShape,
                             color = Color.Black.copy(alpha = 0.45f),
+                            modifier = Modifier.clickable { onIntent(EditorIntent.TogglePlayPause) }
                         ) {
                             Box(
                                 modifier = Modifier.size(48.dp),

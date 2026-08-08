@@ -113,6 +113,7 @@ class MainActivity : ComponentActivity() {
                             onNewProject = {
                                 currentProjectId = UUID.randomUUID().toString()
                                 isPickingGameplay = false
+                                videoEngine.reset()
                                 navController.navigate("picker")
                             },
                             onOpenSettings = { navController.navigate("settings") },
@@ -126,6 +127,7 @@ class MainActivity : ComponentActivity() {
                             onOpenProject = { projectId ->
                                 val project = recentProjects.find { it.id == projectId } ?: return@HomeScreen
                                 isLoadingProject = true
+                                videoEngine.reset()
                                 currentProjectId = projectId
                                 val engine = videoEngine as? CompositionEngine
                                 // Restore project state into the engine
@@ -217,8 +219,14 @@ class MainActivity : ComponentActivity() {
                             videoUri = currentVideoUri,
                             onBack = { navController.popBackStack() },
                             onApplySubtitles = { segments ->
+                                val engine = videoEngine as? CompositionEngine
+                                engine?.clearSubtitles()
                                 segments.forEach { seg ->
-                                    (videoEngine as? CompositionEngine)?.addSubtitle(seg.text)
+                                    engine?.addSubtitle(
+                                        text = seg.text,
+                                        startTimeMs = seg.startMs,
+                                        endTimeMs = seg.endMs
+                                    )
                                 }
                                 navController.popBackStack()
                             }
@@ -228,7 +236,11 @@ class MainActivity : ComponentActivity() {
                         SubtitleScreen(
                             onBack = { navController.popBackStack() },
                             onSave = { text, style, color, posY ->
-                                (videoEngine as? CompositionEngine)?.addSubtitle(text, color, posY / 100f)
+                                (videoEngine as? CompositionEngine)?.addSubtitle(
+                                    text = text,
+                                    color = color,
+                                    positionY = posY / 100f
+                                )
                                 navController.popBackStack()
                             }
                         )
