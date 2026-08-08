@@ -105,6 +105,20 @@ class ClipRenderer(
         decoder?.startPlaybackSession(playbackSessionId, targetTimeUs)
     }
 
+    /**
+     * Forces a full decoder flush and starts playback from the given position.
+     * Used when transitioning from preview/scrubbing to playback to ensure
+     * decoder clears any buffered preview frames.
+     */
+    suspend fun flushAndStartPlayback(targetTimeUs: Long) {
+        if (!playbackStarted) {
+            playbackSessionId += 1L
+            playbackStarted = true
+        }
+        activePausedTargetUs = Long.MIN_VALUE
+        decoder?.forceFlushAndSeek(targetTimeUs)
+    }
+
     internal fun render(modelMatrix: FloatArray): PresentedFrame? {
         val decoderRef = decoder
         // Refine dimensions from codec output (more reliable than extractor)
@@ -206,17 +220,13 @@ class ClipRenderer(
                 transformMatrix = stMatrix,
             )
         }
-        if (presentedFrame != null) {
-            if (decoder?.lastCompletedPreviewRequestVersion == requestVersion) {
-                lastPresentedPreviewRequestVersion = requestVersion
-            }
+        if (presentedFrame != null && decoder?.lastCompletedPreviewRequestVersion == requestVersion) {
+            lastPresentedPreviewRequestVersion = requestVersion
         }
 
         oesRenderer.draw(textureId, stMatrix, modelMatrix, videoColorInfo)
         val decoderRef = decoder ?: return null
-        return if (lastPresentedPreviewRequestVersion == requestVersion
-            && presentedFrame != null
-        ) {
+        return if (presentedFrame != null && lastPresentedPreviewRequestVersion == requestVersion) {
             presentedFrame.copy(
                 ptsUs = decoderRef.lastCompletedPreviewPtsUs,
                 previewRequestVersion = requestVersion,
@@ -234,7 +244,7 @@ class ClipRenderer(
         }
     }
 
-    fun seekTo(positionUs: Long) {
+    suspend fun seekTo(positionUs: Long) {
         decoder?.seekTo(positionUs)
         lastPresentedPreviewRequestVersion = Long.MIN_VALUE
         activePausedTargetUs = Long.MIN_VALUE
@@ -244,13 +254,17 @@ class ClipRenderer(
         surfaceLatch.clear()
     }
 
-    fun release() {
-        decoder?.release()
+    fun cleanup() {
         surfaceTexture?.release()
         oesRenderer.release()
         if (textureId != 0) {
             GLES30.glDeleteTextures(1, intArrayOf(textureId), 0)
             textureId = 0
         }
+    }
+
+    suspend fun release() {
+        decoder?.release()
+        cleanup()
     }
 }

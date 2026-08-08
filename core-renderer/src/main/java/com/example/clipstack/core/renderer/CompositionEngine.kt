@@ -15,9 +15,12 @@ import com.example.clipstack.domain.editor.PreviewMode
 import com.example.clipstack.domain.Subtitle
 import com.example.clipstack.domain.Timeline
 import com.example.clipstack.domain.VideoClip
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 /**
@@ -39,6 +42,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
     private var glReady = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val compositionScope = CoroutineScope(Dispatchers.Default)
     private val playbackClock = PlaybackClock()
     private val trimPlaybackPolicy = TrimPlaybackPolicy()
     private val trimSessionController = TrimSessionController()
@@ -146,7 +150,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         lastViewportHeight = -1
         
         timeline = Timeline()
-        runOnGLThread {
+        runOnGLThreadAsync {
             mainRenderer?.release()
             gameplayRenderer?.release()
             mainRenderer = null
@@ -322,13 +326,13 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
             ),
             PlaybackRuntimeEvent.Play(positionMs),
         )
-        pendingVideoSeekUs = positionMs * 1000L
-        playbackClock.anchor(positionMs)
-        mainRenderer?.startPlayback(positionMs * 1000L)
-        gameplayRenderer?.startPlayback(positionMs * 1000L)
+        // Don't set pendingVideoSeekUs yet - let the audio callback handle the flush
+        // Don't anchor the clock yet - wait for audio to be ready
+        playbackClock.reset(positionMs)
         publishPlaybackState()
 
         // Force a re-render immediately to update visual to the start position
+        // This render will use the paused frame at current position
         runOnGLThread { renderFrame() }
 
         audioPlaybackCoordinator.startPlayback(
@@ -337,6 +341,13 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
             positionMs = positionMs,
         ) {
             if (runtimeState.isPlaying && !runtimeState.audioStarted) {
+                // Flush decoder and start playback from the beginning to clear preview session backlog
+                // Launch suspend functions on coroutine scope
+                compositionScope.launch {
+                    mainRenderer?.flushAndStartPlayback(positionMs * 1000L)
+                    gameplayRenderer?.flushAndStartPlayback(positionMs * 1000L)
+                }
+                // Now anchor the clock once audio is ready to ensure proper sync
                 playbackClock.anchor(positionMs)
                 runtimeState = playbackTransitionReducer.reduce(runtimeState, PlaybackRuntimeEvent.AudioStarted)
                 publishPlaybackState()
@@ -514,9 +525,14 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         mainRenderer = preparedRenderers.mainRenderer
         gameplayRenderer = preparedRenderers.gameplayRenderer
         // Wire playback clock so decoders can pace frames against audio.
-        // Returns Long.MAX_VALUE when not playing so pacing is skipped.
+        // Returns Long.MAX_VALUE when not playing OR not anchored so pacing is skipped.
+        // Only provide clock when audio is actually running to prevent premature drift.
         val clockProvider: () -> Long = {
-            if (runtimeState.isPlaying) getCurrentPositionMs() * 1000L else Long.MAX_VALUE
+            if (runtimeState.isPlaying && playbackClock.isAnchored()) {
+                getCurrentPositionMs() * 1000L
+            } else {
+                Long.MAX_VALUE
+            }
         }
         mainRenderer?.playbackClockUs = clockProvider
         gameplayRenderer?.playbackClockUs = clockProvider
@@ -578,8 +594,10 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         if (seekDecision.consumedSeekUs != Long.MIN_VALUE) {
             // Skip decoder seekTo for Scrubbing state — renderPreview handles its own seek
             if (runtimeState.engineState !is PlaybackEngineState.Scrubbing) {
-                mainRenderer?.seekTo(seekDecision.consumedSeekUs)
-                gameplayRenderer?.seekTo(seekDecision.consumedSeekUs)
+                runOnGLThreadAsync {
+                    mainRenderer?.seekTo(seekDecision.consumedSeekUs)
+                    gameplayRenderer?.seekTo(seekDecision.consumedSeekUs)
+                }
             }
             runtimeState = runtimeState.copy(requestedPositionMs = seekDecision.consumedSeekUs / 1000L)
         }
@@ -614,8 +632,10 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
                     bgMusicPlayer?.pause()
                     lastPublishedPositionMs = loopStartMs
                     publishPlaybackState()
-                    mainRenderer?.seekTo(loopStartMs * 1000L)
-                    gameplayRenderer?.seekTo(loopStartMs * 1000L)
+                    runOnGLThreadAsync {
+                        mainRenderer?.seekTo(loopStartMs * 1000L)
+                        gameplayRenderer?.seekTo(loopStartMs * 1000L)
+                    }
                     return
                 }
                 TrimBoundaryAction.PAUSE_AT_END -> {
@@ -741,7 +761,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
             bgMusicPlayer?.release()
             bgMusicPlayer = null
         }
-        runOnGLThread {
+        runOnGLThreadAsync {
             mainRenderer?.release()
             gameplayRenderer?.release()
             subtitleRenderer.release()

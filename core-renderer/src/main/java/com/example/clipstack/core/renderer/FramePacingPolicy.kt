@@ -46,7 +46,8 @@ internal object FramePacingPolicy {
                 when {
                     framePtsUs < mode.targetTimeUs - PLAYBACK_FRAME_EARLY_TOLERANCE_US ->
                         FrameRenderDecision.SKIP
-                    framePtsUs <= mode.lastRenderedPlaybackPtsUs ->
+                    // Only skip if we've rendered at least one frame AND this frame is behind it
+                    mode.lastRenderedPlaybackPtsUs != Long.MIN_VALUE && framePtsUs <= mode.lastRenderedPlaybackPtsUs ->
                         FrameRenderDecision.SKIP
                     else ->
                         FrameRenderDecision.RENDER
