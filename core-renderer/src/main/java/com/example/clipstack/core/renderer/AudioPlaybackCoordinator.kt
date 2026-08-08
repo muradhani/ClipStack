@@ -50,8 +50,12 @@ internal class AudioPlaybackCoordinator(
 
     fun pause(player: MediaPlayer?, backgroundPlayer: MediaPlayer?) {
         cancelPendingStart(player)
-        player?.pause()
-        backgroundPlayer?.pause()
+        if (player?.isPlaying == true) {
+            player.pause()
+        }
+        if (backgroundPlayer?.isPlaying == true) {
+            backgroundPlayer.pause()
+        }
     }
 
     fun syncPlayback(

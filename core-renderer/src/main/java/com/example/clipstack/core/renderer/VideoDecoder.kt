@@ -4,13 +4,21 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.view.Surface
 import com.example.clipstack.core.media.VideoExtractor
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.locks.Condition
 import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
+import kotlin.concurrent.withLock as reentrantWithLock
 
 /**
  * Manages MediaCodec to decode video frames into a provided Surface.
- * Decoding runs on a dedicated background thread to avoid blocking the GL thread.
+ * Decoding runs on CPU-optimized background thread (Dispatchers.Default) to avoid blocking the GL thread.
+ * Uses MediaCodec for hardware-accelerated decoding when available.
  */
 class VideoDecoder(
     private val extractor: VideoExtractor,
@@ -53,6 +61,12 @@ class VideoDecoder(
 
     @Volatile
     private var lastRenderedPlaybackPtsUs = Long.MIN_VALUE
+    
+    @Volatile
+    private var consecutiveNoOutputCount = 0
+    
+    @Volatile
+    private var framesDecodedInSession = 0L
 
     @Volatile
     var lastCompletedPreviewRequestVersion = -1L
@@ -65,12 +79,15 @@ class VideoDecoder(
     @Volatile
     private var running = false
 
-    private var decodeThread: Thread? = null
+    // Coroutine-based decode loop on CPU-optimized dispatcher (Default instead of IO)
+    // Default is better for CPU-intensive work like video decoding
+    private val decoderScope = CoroutineScope(Dispatchers.Default.limitedParallelism(1))
+    private var decodeJob: Job? = null
     private val signalLock: ReentrantLock = ReentrantLock()
     private val signalCondition: Condition = signalLock.newCondition()
 
-    // Guards all codec operations so seek/flush never races with decode
-    private val codecLock = Object()
+    // Guards all codec operations with Mutex (coroutine-friendly) so seek/flush never races with decode
+    private val codecMutex = Mutex()
 
     fun start() {
         val format = extractor.videoFormat ?: throw IllegalStateException("No video track found")
@@ -140,6 +157,33 @@ class VideoDecoder(
         signalDecoder()
     }
 
+    /**
+     * Forces a full decoder flush and seek, clearing any preview session state.
+     * Used when transitioning from scrubbing to playback to ensure decoder doesn't
+     * have buffered preview frames blocking the playback stream.
+     * Suspend function for coroutine-safe locking.
+     */
+    suspend fun forceFlushAndSeek(positionUs: Long) {
+        codecMutex.withLock {
+            // Force full seek by resetting lastPtsUs state
+            isEos = false
+            lastPtsUs = -1L
+            extractor.seekTo(positionUs, android.media.MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            decoder?.flush()
+            lastRequestedTargetUs = positionUs
+            targetTimeUs = positionUs
+            lastCompletedPreviewRequestVersion = -1L
+            lastCompletedPreviewPtsUs = Long.MIN_VALUE
+            activeGeneration += 1L
+            activeSessionId += 1L
+            lastRenderedPlaybackPtsUs = Long.MIN_VALUE
+            consecutiveNoOutputCount = 0
+            framesDecodedInSession = 0
+            decoderRequest = DecoderRequest.PlaybackSession(activeSessionId, positionUs, activeGeneration)
+            signalDecoder()
+        }
+    }
+
     fun startPreviewSession(sessionId: Long, timeUs: Long, requestVersion: Long, seekMode: Int) {
         activeGeneration += 1L
         activeSessionId = sessionId
@@ -151,13 +195,13 @@ class VideoDecoder(
     }
 
     private fun startDecodeLoop() {
-        decodeThread = Thread({
+        decodeJob = decoderScope.launch {
             // Decode the first frame immediately (for preview)
             decodeOneFrame(FramePacingMode.None)
 
             while (running) {
                 when (val request = decoderRequest) {
-                    DecoderRequest.Idle -> awaitSignal()
+                    DecoderRequest.Idle -> awaitSignalSuspend()
                     is DecoderRequest.PlaybackSession -> {
                         if (request.generation != activeGeneration) {
                             continue
@@ -169,19 +213,51 @@ class VideoDecoder(
                         if (request.targetTimeUs >= 0) {
                             val pts = decodeOneFrame(mode)
                             when {
-                                pts == -2L -> awaitSignal()
-                                pts == -1L -> awaitFrameBudget()
-                                else -> {
-                                    // Pace against the playback clock to stay in sync with audio
-                                    val clockUs = playbackClockUs?.invoke() ?: Long.MAX_VALUE
-                                    val aheadUs = pts - clockUs
-                                    if (aheadUs > 2000) { // >2ms ahead of clock
-                                        Thread.sleep(aheadUs / 1000, ((aheadUs % 1000) * 1000).toInt())
+                                pts == -2L -> awaitSignalSuspend()
+                                pts == -1L -> {
+                                    consecutiveNoOutputCount += 1
+                                    if (consecutiveNoOutputCount >= NO_OUTPUT_RECOVERY_THRESHOLD) {
+                                        // Decoder can get stuck with repeated TRY_AGAIN_LATER under load.
+                                        // Re-signal current playback request so the loop reasserts forward progress.
+                                        activeGeneration += 1L
+                                        decoderRequest = request.copy(
+                                            targetTimeUs = targetTimeUs.coerceAtLeast(request.targetTimeUs),
+                                            generation = activeGeneration,
+                                        )
+                                        consecutiveNoOutputCount = 0
+                                        signalDecoder()
                                     }
+                                    awaitFrameBudgetSuspend()
+                                }
+                                else -> {
+                                    consecutiveNoOutputCount = 0
+                                    framesDecodedInSession += 1
+                                    
+                                    // Pace against the playback clock to stay in sync with audio.
+                                    // The clock advances in real-time, and we must pace decoder output
+                                    // to match it, otherwise video plays too fast.
+                                    val clockUs = playbackClockUs?.invoke() ?: Long.MAX_VALUE
+                                    
+                                    if (clockUs != Long.MAX_VALUE) {
+                                        // We have a valid clock - pace against it
+                                        val aheadUs = pts - clockUs
+                                        
+                                        if (aheadUs > 2000) { // More than 2ms ahead of audio
+                                            // Sleep to let audio catch up
+                                            // Cap at 33ms to avoid excessive blocking
+                                            val delayMs = (aheadUs / 1000).coerceIn(1, 33)
+                                            delay(delayMs)
+                                        } else if (aheadUs > -5000) { // Within 5ms tolerance
+                                            // Very close to sync - small yield to prevent tight loop
+                                            delay(1)
+                                        }
+                                        // If significantly behind (< -5ms), decode immediately to catch up
+                                    }
+                                    // If no clock (Long.MAX_VALUE), decode as fast as possible
                                 }
                             }
                         } else {
-                            awaitSignal()
+                            awaitSignalSuspend()
                         }
                     }
                     is DecoderRequest.PreviewSession -> {
@@ -196,8 +272,8 @@ class VideoDecoder(
                                     decoderRequest = DecoderRequest.Idle
                                 }
                             }
-                            PreviewDecodeResult.BUFFER_UNAVAILABLE -> { /* decodeOneFrame already waited 8ms internally */ }
-                            PreviewDecodeResult.DECODING_FORWARD -> { /* continue immediately to decode next frame */ }
+                            PreviewDecodeResult.BUFFER_UNAVAILABLE -> decoderRequest = DecoderRequest.Idle
+                            PreviewDecodeResult.DECODING_FORWARD -> decoderRequest = DecoderRequest.Idle
                             PreviewDecodeResult.EOS -> if (request.generation == activeGeneration) decoderRequest = DecoderRequest.Idle
                         }
                     }
@@ -207,30 +283,45 @@ class VideoDecoder(
                         }
                         when (decodeOneFrame(FramePacingMode.Hold(request.targetTimeUs))) {
                             -2L -> if (request.generation == activeGeneration) decoderRequest = DecoderRequest.Idle
-                            -1L -> awaitFrameBudget()
+                            -1L -> awaitFrameBudgetSuspend()
                             else -> if (request.generation == activeGeneration) decoderRequest = DecoderRequest.Idle
                         }
                     }
                 }
             }
-        }, "VideoDecodeThread").apply {
-            priority = Thread.MAX_PRIORITY - 1
-            start()
         }
     }
 
-    /**
-     * Decodes one frame. Returns PTS in µs, -1 if no frame available, -2 if EOS.
-     */
-    private fun decodeOneFrame(mode: FramePacingMode): Long {
+    private suspend fun awaitSignalSuspend() {
+        signalLock.reentrantWithLock {
+            if (running) {
+                signalCondition.awaitNanos(IDLE_WAIT_NANOS)
+            }
+        }
+        // Also yield to allow other coroutines to run
+        delay(0)
+    }
+
+    private suspend fun awaitFrameBudgetSuspend() {
+        // Use ReentrantLock's built-in blocking wait
+        signalLock.reentrantWithLock {
+            if (running) {
+                signalCondition.awaitNanos(FRAME_WAIT_NANOS)
+            }
+        }
+        // Also yield to allow other coroutines to run
+        delay(0)
+    }
+
+     private suspend fun decodeOneFrame(mode: FramePacingMode): Long {
         if (isEos) return -2L
 
-        synchronized(codecLock) {
-            val codec = decoder ?: return -1L
-            if (!running) return -1L
+        return codecMutex.withLock {
+            val codec = decoder ?: return@withLock -1L
+            if (!running) return@withLock -1L
 
             try {
-                // Feed input (non-blocking)
+                // Feed input (non-blocking) - ALWAYS try to feed input to keep pipeline full
                 val inputIndex = codec.dequeueInputBuffer(0)
                 if (inputIndex >= 0) {
                     val inputBuffer = codec.getInputBuffer(inputIndex)!!
@@ -244,9 +335,17 @@ class VideoDecoder(
                     }
                 }
 
-                // Get output (brief wait for frame)
+                // Get output - Use longer timeout during playback to reduce TRY_AGAIN_LATER pressure.
+                // MediaCodec can take time to produce decoded frames, especially under load.
+                // Preview mode (scrubbing): 1ms timeout (faster)
+                // Playback mode: 10ms timeout (balanced between responsiveness and CPU)
+                val timeoutUs = when (mode) {
+                    is FramePacingMode.Preview -> 1000L      // 1ms - aggressive for scrubbing
+                    is FramePacingMode.Playback -> 10_000L   // 10ms - balanced
+                    else -> 1000L                             // 1ms - default fast
+                }
                 val info = MediaCodec.BufferInfo()
-                val outputIndex = codec.dequeueOutputBuffer(info, 8000)
+                val outputIndex = codec.dequeueOutputBuffer(info, timeoutUs)
 
                 when (outputIndex) {
                     MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
@@ -254,7 +353,7 @@ class VideoDecoder(
                         outputWidth = if (fmt.containsKey(MediaFormat.KEY_WIDTH)) fmt.getInteger(MediaFormat.KEY_WIDTH) else 0
                         outputHeight = if (fmt.containsKey(MediaFormat.KEY_HEIGHT)) fmt.getInteger(MediaFormat.KEY_HEIGHT) else 0
                     }
-                    MediaCodec.INFO_TRY_AGAIN_LATER -> return -1L
+                    MediaCodec.INFO_TRY_AGAIN_LATER -> return@withLock -1L
                     else -> {
                         if (outputIndex >= 0) {
                             val isEosFrame = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
@@ -273,7 +372,7 @@ class VideoDecoder(
                                 if (shouldRender && mode is FramePacingMode.Playback) {
                                     lastRenderedPlaybackPtsUs = info.presentationTimeUs
                                 }
-                                return info.presentationTimeUs
+                                return@withLock info.presentationTimeUs
                             }
                         }
                     }
@@ -282,14 +381,14 @@ class VideoDecoder(
                 // Codec might be in an inconsistent state during a concurrent flush() or stop().
                 // We catch all RuntimeExceptions (like IllegalStateException or CodecException)
                 // to prevent crashes during rapid scrubbing.
-                return -1L
+                return@withLock -1L
             }
-            return -1L
+            return@withLock -1L
         }
     }
 
-    fun seekTo(positionUs: Long) {
-        synchronized(codecLock) {
+    suspend fun seekTo(positionUs: Long) {
+        codecMutex.withLock {
             val currentRequest = decoderRequest
             // Short-circuit for active playback: only when seeking forward or to a nearby position.
             // Backward seeks (e.g., trim loop restart) require a full flush+seek.
@@ -304,7 +403,7 @@ class VideoDecoder(
                     generation = activeGeneration,
                 )
                 signalDecoder()
-                return
+                return@withLock
             }
             // Already near the requested frame; keep decoding state hot.
             if (!isEos && lastPtsUs >= 0
@@ -316,7 +415,7 @@ class VideoDecoder(
                 lastRenderedPlaybackPtsUs = Long.MIN_VALUE
                 decoderRequest = DecoderRequest.PlaybackSession(activeSessionId, positionUs, activeGeneration)
                 signalDecoder()
-                return
+                return@withLock
             }
             // Full seek for backward, large jumps, EOS, or no frame decoded yet
             isEos = false
@@ -335,15 +434,25 @@ class VideoDecoder(
         }
     }
 
-    private fun decodePreviewFrame(
+    private suspend fun decodePreviewFrame(
         request: DecoderRequest.PreviewSession,
         mode: FramePacingMode.Preview,
     ): PreviewDecodeResult {
-        synchronized(codecLock) {
+        if (request.generation != activeGeneration) {
+            return PreviewDecodeResult.COMPLETED
+        }
+        codecMutex.withLock {
             val positionUs = request.targetTimeUs
+            
+            // OPTIMIZATION: Skip this preview frame if a newer request came in
+            // This prevents decoding outdated frames during rapid scrubbing
+            if (request.generation != activeGeneration) {
+                return@withLock PreviewDecodeResult.COMPLETED  // Skip outdated request
+            }
+            
             if (!isEos && lastPtsUs >= 0 && kotlin.math.abs(positionUs - lastPtsUs) < 33_000L) {
                 lastCompletedPreviewPtsUs = lastPtsUs
-                return PreviewDecodeResult.COMPLETED
+                return@withLock PreviewDecodeResult.COMPLETED
             }
             if (lastPtsUs == -1L || positionUs < lastPtsUs || positionUs - lastPtsUs > 100_000L || isEos) {
                 isEos = false
@@ -367,12 +476,11 @@ class VideoDecoder(
         }
     }
 
-    fun release() {
+    suspend fun release() {
         running = false
         signalDecoder()
-        decodeThread?.join(500)
-        decodeThread = null
-        synchronized(codecLock) {
+        decodeJob?.cancel()
+        codecMutex.withLock {
             decoder?.stop()
             decoder?.release()
             decoder = null
@@ -380,30 +488,15 @@ class VideoDecoder(
     }
 
     private fun signalDecoder() {
-        signalLock.withLock {
+        signalLock.reentrantWithLock {
             signalCondition.signalAll()
-        }
-    }
-
-    private fun awaitSignal() {
-        signalLock.withLock {
-            if (running) {
-                signalCondition.awaitNanos(IDLE_WAIT_NANOS)
-            }
-        }
-    }
-
-    private fun awaitFrameBudget() {
-        signalLock.withLock {
-            if (running) {
-                signalCondition.awaitNanos(FRAME_WAIT_NANOS)
-            }
         }
     }
 
     companion object {
         private const val IDLE_WAIT_NANOS = 50_000_000L
         private const val FRAME_WAIT_NANOS = 8_000_000L
+        private const val NO_OUTPUT_RECOVERY_THRESHOLD = 6
     }
 }
 

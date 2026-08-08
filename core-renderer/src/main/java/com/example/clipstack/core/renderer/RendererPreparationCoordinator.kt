@@ -35,13 +35,13 @@ internal class RendererPreparationCoordinator(
         clip: com.example.clipstack.domain.VideoClip?,
     ): ClipRenderer? {
         if (clip == null) {
-            currentRenderer?.release()
+            currentRenderer?.cleanup()
             return null
         }
         if (currentRenderer != null && currentRenderer.clip.id == clip.id) {
             return currentRenderer
         }
-        currentRenderer?.release()
+        currentRenderer?.cleanup()
         return ClipRenderer(context, clip).apply { prepare() }
     }
 }
