@@ -11,7 +11,6 @@ import com.example.clipstack.domain.editor.PlaybackDiagnostics
 import com.example.clipstack.domain.editor.PlaybackDiagnosticsObserver
 import com.example.clipstack.domain.editor.PlaybackObserver
 import com.example.clipstack.domain.editor.PlaybackState
-import com.example.clipstack.domain.editor.PreviewMode
 import com.example.clipstack.domain.Subtitle
 import com.example.clipstack.domain.Timeline
 import com.example.clipstack.domain.VideoClip
@@ -40,19 +39,27 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
 
     @Volatile
     private var glReady = false
+    private var lastPublishedPositionMs = -1L
+    private var framesSinceLastPublish = 0
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val compositionScope = CoroutineScope(Dispatchers.Default)
-    private val playbackClock = PlaybackClock()
-    private val trimPlaybackPolicy = TrimPlaybackPolicy()
-    private val trimSessionController = TrimSessionController()
-    private val playbackTransitionReducer = PlaybackTransitionReducer()
     private val audioPlaybackCoordinator = AudioPlaybackCoordinator(mainHandler)
-    private val renderFrameCoordinator = RenderFrameCoordinator()
     private val layoutMatrixCalculator = LayoutMatrixCalculator()
     private val rendererPreparationCoordinator = RendererPreparationCoordinator(context)
-    private var previewFrameState = PreviewFrameState()
-    private var runtimeState = PlaybackRuntimeState()
+
+    private val playbackManager = PlaybackManager(
+        clock = PlaybackClock(),
+        audio = audioPlaybackCoordinator,
+        mainHandler = mainHandler,
+        requestGlRender = { if (glReady) renderFrame() },
+        flushDecoders = { positionUs ->
+            compositionScope.launch {
+                mainRenderer?.flushAndStartPlayback(positionUs)
+                gameplayRenderer?.flushAndStartPlayback(positionUs)
+            }
+        },
+    )
 
     private var audioPlayer: MediaPlayer? = null
     private var bgMusicPlayer: MediaPlayer? = null
@@ -106,11 +113,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
 
     override fun loadVideo(uri: Uri) {
         mainVideoUri = uri
-        playbackClock.reset()
-        pendingVideoSeekUs = 0L
-        previewFrameState = PreviewFrameState()
-        runtimeState = PlaybackRuntimeState()
-        trimSessionController.reset()
+        playbackManager.reset()
         
         // Pre-extract duration so getDurationMs() is useful immediately
         val extractor = com.example.clipstack.core.media.VideoExtractor(context, uri)
@@ -127,7 +130,6 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
             requiresAudioSync = false,
         )
         initAudioPlayer(uri)
-        publishPlaybackState()
     }
 
     override fun reset() {
@@ -137,11 +139,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
             bgMusicPlayer?.release()
             bgMusicPlayer = null
         }
-        playbackClock.reset()
-        pendingVideoSeekUs = Long.MIN_VALUE
-        previewFrameState = PreviewFrameState()
-        runtimeState = PlaybackRuntimeState()
-        trimSessionController.reset()
+        playbackManager.reset()
         mainVideoUri = null
         bgMusicUri = null
         aspectRatio = 9f to 16f
@@ -159,7 +157,6 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
             calculateMatrices()
             renderFrame()
         }
-        publishPlaybackState()
     }
 
     override fun addGameplayVideo(uri: Uri) {
@@ -278,191 +275,70 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
 
     // ─── Playback Control ─────────────────────────────────────────
     //
-    // Position tracking uses wall-clock time, NOT audioPlayer.currentPosition.
-    // MediaPlayer.currentPosition is notoriously unreliable after seekTo() on
-    // many devices — it can return stale values for hundreds of milliseconds.
-    // Wall-clock tracking is deterministic and never jumps to wrong positions.
-    //
-    // State model:
-    //   runtimeState        – reducer-owned playback/preview/trim/surface state
-    //   pendingVideoSeekUs  – pending seek for the video decoder (consumed by onDrawFrame)
-
-    @Volatile private var pendingVideoSeekUs = Long.MIN_VALUE
+    // All state is owned by PlaybackManager. CompositionEngine just delegates.
 
     override fun play() {
-        val dur = getDurationMs()
-        val trimSnapshot = trimSessionController.snapshot()
-        val shouldLoopTrim = runtimeState.trimModeActive && trimSnapshot.isInTrimMode
-        val startPos = if (shouldLoopTrim) {
-            val current = getCurrentPositionMs()
-            val trimWindow = trimPlaybackPolicy.resolveWindow(
-                durationMs = dur,
-                trimStartFrac = trimSnapshot.draftStartFrac,
-                trimEndFrac = trimSnapshot.draftEndFrac,
-            )
-            val endExclusive = (trimWindow.endMs - 1L).coerceAtLeast(trimWindow.startMs)
-            current.coerceIn(trimWindow.startMs, endExclusive)
-        } else {
-            trimPlaybackPolicy.resolveResumePosition(
-            currentPositionMs = playbackClock.storedPositionMs(),
-            durationMs = dur,
-                trimStartFrac = trimSnapshot.committedStartFrac,
-                trimEndFrac = trimSnapshot.committedEndFrac,
-            )
-        }
-        startPlaybackAt(startPos)
-        renderFrame()
+        playbackManager.setDuration(getDurationMs())
+        playbackManager.play(audioPlayer, bgMusicPlayer)
     }
 
     override fun playFrom(positionMs: Long) {
-        // Play from an explicit position (e.g. after scrubbing)
-        startPlaybackAt(positionMs)
-    }
-
-    private fun startPlaybackAt(positionMs: Long) {
-        runtimeState = playbackTransitionReducer.reduce(
-            runtimeState.copy(
-                trimModeActive = runtimeState.trimModeActive || trimSessionController.snapshot().isInTrimMode,
-            ),
-            PlaybackRuntimeEvent.Play(positionMs),
-        )
-        // Don't set pendingVideoSeekUs yet - let the audio callback handle the flush
-        // Don't anchor the clock yet - wait for audio to be ready
-        playbackClock.reset(positionMs)
-        publishPlaybackState()
-
-        // Force a re-render immediately to update visual to the start position
-        // This render will use the paused frame at current position
-        runOnGLThread { renderFrame() }
-
-        audioPlaybackCoordinator.startPlayback(
-            player = audioPlayer,
-            backgroundPlayer = bgMusicPlayer,
-            positionMs = positionMs,
-        ) {
-            if (runtimeState.isPlaying && !runtimeState.audioStarted) {
-                // Flush decoder and start playback from the beginning to clear preview session backlog
-                // Launch suspend functions on coroutine scope
-                compositionScope.launch {
-                    mainRenderer?.flushAndStartPlayback(positionMs * 1000L)
-                    gameplayRenderer?.flushAndStartPlayback(positionMs * 1000L)
-                }
-                // Now anchor the clock once audio is ready to ensure proper sync
-                playbackClock.anchor(positionMs)
-                runtimeState = playbackTransitionReducer.reduce(runtimeState, PlaybackRuntimeEvent.AudioStarted)
-                publishPlaybackState()
-            }
-        }
+        playbackManager.setDuration(getDurationMs())
+        playbackManager.playFrom(positionMs, audioPlayer, bgMusicPlayer)
     }
 
     override fun pause() {
-        if (runtimeState.isPlaying) playbackClock.pause(getDurationMs())
-        runtimeState = playbackTransitionReducer.reduce(runtimeState, PlaybackRuntimeEvent.Pause(getCurrentPositionMs()))
-        audioPlaybackCoordinator.pause(audioPlayer, bgMusicPlayer)
-        publishPlaybackState()
-        if (glReady) {
-            runOnGLThread { renderFrame() }
-        }
+        playbackManager.setDuration(getDurationMs())
+        playbackManager.pause(audioPlayer, bgMusicPlayer)
     }
 
     override fun seekTo(positionMs: Long, videoOnly: Boolean) {
-        pendingVideoSeekUs = positionMs * 1000L
-        playbackClock.seekTo(positionMs, isPlaying = runtimeState.isPlaying)
-        runtimeState = playbackTransitionReducer.reduce(
-            runtimeState,
-            PlaybackRuntimeEvent.Seek(positionMs, runtimeState.isPlaying),
-        )
-
-        // Also seek audio player so it's in sync when playback resumes.
-        // This is silent — the player is paused during scrubbing.
-        if (!videoOnly) {
-            audioPlayer?.seekTo(positionMs.toInt())
-        }
-        publishPlaybackState()
-        if (glReady) {
-            runOnGLThread { renderFrame() }
-        }
+        playbackManager.setDuration(getDurationMs())
+        playbackManager.seekTo(positionMs, audioPlayer, videoOnly)
     }
 
     override fun seekPreviewTo(positionMs: Long) {
-        audioPlaybackCoordinator.pause(audioPlayer, bgMusicPlayer)
-        pendingVideoSeekUs = positionMs * 1000L
-        playbackClock.seekTo(positionMs, isPlaying = false)
-        runtimeState = playbackTransitionReducer.reduce(
-            runtimeState,
-            PlaybackRuntimeEvent.Scrub(positionMs, runtimeState.anchorToStart),
-        )
-        publishPlaybackState()
-        if (glReady) {
-            runOnGLThread { renderFrame() }
-        }
+        playbackManager.setDuration(getDurationMs())
+        playbackManager.seekPreviewTo(positionMs, audioPlayer, bgMusicPlayer)
     }
 
     override fun enterTrimMode() {
-        val wasPlaying = runtimeState.isPlaying
-        if (wasPlaying) {
-            audioPlaybackCoordinator.pause(audioPlayer, bgMusicPlayer)
-            playbackClock.pause(getDurationMs())
-        }
-        trimSessionController.enterTrimMode()
-        runtimeState = playbackTransitionReducer.reduce(
-            runtimeState,
-            PlaybackRuntimeEvent.EnterTrim(getCurrentPositionMs()),
-        )
-        publishPlaybackState()
+        playbackManager.setDuration(getDurationMs())
+        playbackManager.enterTrimMode(audioPlayer, bgMusicPlayer)
     }
 
     override fun updateTrimPreview(start: Float, end: Float, anchorToStart: Boolean) {
-        trimSessionController.updateDraft(start, end, anchorToStart)
-        val snapshot = trimSessionController.snapshot()
-        val anchorFraction = if (anchorToStart) snapshot.draftStartFrac else snapshot.draftEndFrac
-        runtimeState = runtimeState.copy(trimModeActive = true, anchorToStart = anchorToStart)
-        seekPreviewTo((anchorFraction * getDurationMs()).toLong())
-        publishPlaybackState()
+        playbackManager.setDuration(getDurationMs())
+        playbackManager.updateTrimDraft(start, end, anchorToStart)
     }
 
     override fun applyTrimPreview() {
-        trimSessionController.applyDraft()
-        val committedWindow = trimSessionController.committedWindow(getDurationMs())
-        runtimeState = playbackTransitionReducer.reduce(
-            runtimeState,
-            PlaybackRuntimeEvent.ApplyTrim(committedWindow.startMs),
-        )
-        seekTo(committedWindow.startMs, videoOnly = false)
-        publishPlaybackState()
+        playbackManager.setDuration(getDurationMs())
+        playbackManager.applyTrim(audioPlayer)
     }
 
     override fun exitTrimMode() {
-        trimSessionController.cancelDraft()
-        runtimeState = playbackTransitionReducer.reduce(runtimeState, PlaybackRuntimeEvent.ExitTrim)
-        seekTo(getCurrentPositionMs(), videoOnly = false)
-        publishPlaybackState()
+        playbackManager.setDuration(getDurationMs())
+        playbackManager.exitTrimMode(audioPlayer)
     }
 
-    override fun isPlaying(): Boolean = runtimeState.isPlaying
+    override fun isPlaying(): Boolean = playbackManager.isPlaying()
 
     override fun getCurrentPositionMs(): Long {
-        return playbackClock.currentPositionMs(
-            durationMs = getDurationMs(),
-            isPlaying = runtimeState.isPlaying,
-        )
+        playbackManager.setDuration(getDurationMs())
+        return playbackManager.getCurrentPositionMs()
     }
 
     override fun getDurationMs(): Long {
-        // Primary source: Audio player
         val apDur = (audioPlayer?.duration?.toLong() ?: 0L).coerceAtLeast(0L)
         if (apDur > 0) return apDur
-        
-        // Secondary source: Main video metadata
         val mainDur = timeline.mainVideo?.durationMs ?: 0L
         if (mainDur > 0) return mainDur
-        
         return 0L
     }
 
     override fun setMainTrimFraction(start: Float, end: Float) {
-        trimSessionController.setCommittedFractions(start, end)
-        publishPlaybackState()
+        playbackManager.setCommittedTrim(start, end)
     }
 
     override fun hasGameplayVideo(): Boolean = timeline.gameplayVideo != null
@@ -482,15 +358,10 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
                 setDataSource(context, uri)
                 prepare()
                 setOnCompletionListener {
-                    runtimeState = playbackTransitionReducer.reduce(
-                        runtimeState,
-                        PlaybackRuntimeEvent.StopAt(getCurrentPositionMs()),
-                    )
-                    playbackClock.pause(getDurationMs())
-                    publishPlaybackState()
+                    playbackManager.pause(audioPlayer, bgMusicPlayer)
                 }
             }
-            publishPlaybackState()
+            playbackManager.setDuration(getDurationMs())
         }
     }
 
@@ -508,7 +379,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
                 if (requiresRendererPreparation) {
                     prepareRenderers()
                 }
-                renderFrame() // Ensure preview updates immediately
+                renderFrame()
             }
         }
         if (requiresAudioSync) {
@@ -524,12 +395,9 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         )
         mainRenderer = preparedRenderers.mainRenderer
         gameplayRenderer = preparedRenderers.gameplayRenderer
-        // Wire playback clock so decoders can pace frames against audio.
-        // Returns Long.MAX_VALUE when not playing OR not anchored so pacing is skipped.
-        // Only provide clock when audio is actually running to prevent premature drift.
         val clockProvider: () -> Long = {
-            if (runtimeState.isPlaying && playbackClock.isAnchored()) {
-                getCurrentPositionMs() * 1000L
+            if (playbackManager.isPlaying()) {
+                playbackManager.getCurrentPositionMs() * 1000L
             } else {
                 Long.MAX_VALUE
             }
@@ -542,11 +410,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         glReady = true
         subtitleRenderer.setup()
         prepareRenderers()
-        pendingVideoSeekUs = getCurrentPositionMs() * 1000L
-        runtimeState = playbackTransitionReducer.reduce(
-            runtimeState,
-            PlaybackRuntimeEvent.SurfaceAttached(getCurrentPositionMs()),
-        )
+        playbackManager.onSurfaceAttached()
     }
 
     override fun onSurfaceChanged(width: Int, height: Int) {
@@ -564,9 +428,6 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         syncPlaybackWithAudio()
     }
 
-    private var frameSyncCount = 0
-    private var lastPublishedPositionMs = Long.MIN_VALUE
-
     override fun onDrawFrame() {
         GLES30.glClearColor(0f, 0f, 0f, 1.0f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
@@ -583,139 +444,47 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
             matricesDirty = false
         }
 
-        // Periodic A/V sync check (every 30 frames) to prevent drift
-        if (runtimeState.isPlaying && ++frameSyncCount % 30 == 0) {
-            syncPlaybackWithAudio()
-        }
+        // Let PlaybackManager handle trim boundaries, looping, and A/V sync
+        playbackManager.setDuration(getDurationMs())
+        playbackManager.onFrameTick(audioPlayer, bgMusicPlayer)
 
-        // Process pending video seek (coalesces multiple scrub events into one per frame)
-        val seekDecision = renderFrameCoordinator.consumePendingSeek(pendingVideoSeekUs)
-        pendingVideoSeekUs = seekDecision.remainingSeekUs
-        if (seekDecision.consumedSeekUs != Long.MIN_VALUE) {
-            // Skip decoder seekTo for Scrubbing state — renderPreview handles its own seek
-            if (runtimeState.engineState !is PlaybackEngineState.Scrubbing) {
-                runOnGLThreadAsync {
-                    mainRenderer?.seekTo(seekDecision.consumedSeekUs)
-                    gameplayRenderer?.seekTo(seekDecision.consumedSeekUs)
-                }
-            }
-            runtimeState = runtimeState.copy(requestedPositionMs = seekDecision.consumedSeekUs / 1000L)
-        }
-
-        val currentMs = getCurrentPositionMs()
-        if (runtimeState.isPlaying && currentMs != lastPublishedPositionMs) {
-            lastPublishedPositionMs = currentMs
-            publishPlaybackState()
-        }
-
-        // Auto-stop at trim end
-        if (runtimeState.isPlaying && playbackClock.isAnchored()) {
-            val trimSnapshot = trimSessionController.snapshot()
-            val stopDecision = trimPlaybackPolicy.evaluateStop(
-                currentPositionMs = currentMs,
-                durationMs = getDurationMs(),
-                trimStartFrac = trimSnapshot.draftStartFrac,
-                trimEndFrac = trimSnapshot.draftEndFrac,
-                loopWhenBoundaryReached = runtimeState.trimModeActive && trimSnapshot.isInTrimMode,
-            )
-            when (stopDecision.action) {
-                TrimBoundaryAction.NONE -> Unit
-                TrimBoundaryAction.LOOP_TO_START -> {
-                    val loopStartMs = stopDecision.targetPositionMs
-                    pendingVideoSeekUs = loopStartMs * 1000L
-                    playbackClock.anchor(loopStartMs)
-                    runtimeState = playbackTransitionReducer.reduce(
-                        runtimeState,
-                        PlaybackRuntimeEvent.TrimLoopRestart(loopStartMs),
-                    )
-                    audioPlayer?.seekTo(loopStartMs.toInt())
-                    bgMusicPlayer?.pause()
-                    lastPublishedPositionMs = loopStartMs
-                    publishPlaybackState()
-                    runOnGLThreadAsync {
-                        mainRenderer?.seekTo(loopStartMs * 1000L)
-                        gameplayRenderer?.seekTo(loopStartMs * 1000L)
-                    }
-                    return
-                }
-                TrimBoundaryAction.PAUSE_AT_END -> {
-                    playbackClock.seekTo(stopDecision.targetPositionMs, isPlaying = false)
-                    audioPlayer?.pause()
-                    audioPlayer?.seekTo(stopDecision.targetPositionMs.toInt())
-                    bgMusicPlayer?.pause()
-                    lastPublishedPositionMs = stopDecision.targetPositionMs
-                    runtimeState = playbackTransitionReducer.reduce(
-                        runtimeState,
-                        PlaybackRuntimeEvent.StopAt(stopDecision.targetPositionMs),
-                    )
-                    publishPlaybackState()
-                }
+        // Sync published state for UI (time slider) — throttle to ~20fps to avoid
+        // flooding main thread with Compose recompositions that delay Choreographer
+        if (playbackManager.isPlaying()) {
+            framesSinceLastPublish++
+            if (framesSinceLastPublish >= 3) {
+                framesSinceLastPublish = 0
+                publishPlaybackState()
             }
         }
 
-        // Feed decoder the current time
-        val targetUs = renderFrameCoordinator.resolveTargetTimeUs(
-            consumedSeekUs = seekDecision.consumedSeekUs,
-            currentPositionMs = currentMs,
-        )
+        // Render based on current intent
+        val intent = playbackManager.renderIntent.value
+        val currentMs = playbackManager.getCurrentPositionMs()
 
-        val engineState = runtimeState.engineState
-        val mainFrame: PresentedFrame? = when (engineState) {
-            is PlaybackEngineState.SurfaceDetached -> null
-            is PlaybackEngineState.Scrubbing -> mainRenderer?.renderPreview(
-                mainMatrix,
-                targetUs,
-                engineState.previewRequestVersion,
-                engineState.anchorToStart,
+        val mainFrame: PresentedFrame? = when (intent) {
+            RenderIntent.PlayForward -> mainRenderer?.render(mainMatrix)
+            is RenderIntent.ShowFrame -> mainRenderer?.renderPausedFrame(mainMatrix, intent.positionUs)
+            is RenderIntent.ShowPreview -> mainRenderer?.renderPreview(
+                mainMatrix, intent.positionUs, intent.requestVersion, intent.anchorToStart,
             )
-            is PlaybackEngineState.PausedFrame -> mainRenderer?.renderPausedFrame(mainMatrix, targetUs)
-            is PlaybackEngineState.Playing -> mainRenderer?.render(mainMatrix)
         }
-        val gameplayFrame: PresentedFrame? = when (engineState) {
-            is PlaybackEngineState.SurfaceDetached -> null
-            is PlaybackEngineState.Scrubbing -> gameplayRenderer?.renderPreview(
-                gameplayMatrix,
-                targetUs,
-                engineState.previewRequestVersion,
-                engineState.anchorToStart,
-            )
-            is PlaybackEngineState.PausedFrame -> gameplayRenderer?.renderPausedFrame(gameplayMatrix, targetUs)
-            is PlaybackEngineState.Playing -> gameplayRenderer?.render(gameplayMatrix)
-        }
-        val resolvedFrameUs = maxOf(
-            mainFrame?.ptsUs ?: Long.MIN_VALUE,
-            gameplayFrame?.ptsUs ?: Long.MIN_VALUE,
-        )
-        val resolvedPresentedTimestampNs = maxOf(
-            mainFrame?.timestampNs ?: Long.MIN_VALUE,
-            gameplayFrame?.timestampNs ?: Long.MIN_VALUE,
-        )
-        val hasNewPresentedFrame = (mainFrame?.isNewFrame == true) || (gameplayFrame?.isNewFrame == true)
-        if ((resolvedFrameUs != Long.MIN_VALUE && hasNewPresentedFrame) || resolvedPresentedTimestampNs != Long.MIN_VALUE) {
-            previewFrameState = previewFrameState.copy(
-                lastResolvedFrameUs = resolvedFrameUs,
-                lastPresentedTimestampNs = resolvedPresentedTimestampNs,
-                mode = when (engineState) {
-                    is PlaybackEngineState.SurfaceDetached -> PreviewMode.PAUSED
-                    is PlaybackEngineState.Playing -> PreviewMode.PLAYING
-                    is PlaybackEngineState.Scrubbing -> PreviewMode.SCRUBBING
-                    is PlaybackEngineState.PausedFrame -> PreviewMode.PAUSED
-                },
-            )
-        } else if (engineState !is PlaybackEngineState.Scrubbing) {
-            previewFrameState = previewFrameState.copy(
-                lastPresentedTimestampNs = Long.MIN_VALUE,
-                mode = if (engineState is PlaybackEngineState.Playing) PreviewMode.PLAYING else PreviewMode.PAUSED
+        val gameplayFrame: PresentedFrame? = when (intent) {
+            RenderIntent.PlayForward -> gameplayRenderer?.render(gameplayMatrix)
+            is RenderIntent.ShowFrame -> gameplayRenderer?.renderPausedFrame(gameplayMatrix, intent.positionUs)
+            is RenderIntent.ShowPreview -> gameplayRenderer?.renderPreview(
+                gameplayMatrix, intent.positionUs, intent.requestVersion, intent.anchorToStart,
             )
         }
 
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
         
-        // Only render subtitles that are active at the current time
         if (width > 0 && height > 0) {
             val activeSubtitles = synchronized(this) {
-                renderFrameCoordinator.activeSubtitles(timeline.subtitles, currentMs)
+                timeline.subtitles.filter { sub ->
+                    currentMs >= sub.startTimeMs && currentMs < sub.endTimeMs
+                }
             }
             subtitleRenderer.render(activeSubtitles, width, height)
         }
@@ -744,13 +513,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
 
     override fun onSurfaceDestroyed() {
         glReady = false
-        runtimeState = playbackTransitionReducer.reduce(
-            runtimeState,
-            PlaybackRuntimeEvent.SurfaceDetached(getCurrentPositionMs()),
-        )
-        // DO NOT release renderers here!
-        // We want them to persist across surface changes (resizes, navigation)
-        // so that decoders don't restart and cause a black screen.
+        playbackManager.onSurfaceDetached()
     }
 
     override fun release() {
@@ -778,8 +541,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
     override fun getMainVideoUri(): Uri? = mainVideoUri
 
     override fun getMainTrimRange(): Pair<Float, Float> {
-        val snapshot = trimSessionController.snapshot()
-        return snapshot.committedStartFrac to snapshot.committedEndFrac
+        return playbackManager.getCommittedTrim()
     }
 
     // ─── Aspect Ratio ────────────────────────────────────────────
@@ -795,19 +557,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
     }
 
     override fun syncPlaybackWithAudio() {
-        audioPlaybackCoordinator.syncPlayback(
-            player = audioPlayer,
-            isPlaying = runtimeState.isPlaying && playbackClock.isAnchored(),
-            expectedPositionMs = playbackClock.currentPositionMs(getDurationMs(), isPlaying = true),
-            onDriftDetected = { audioPos ->
-                playbackClock.anchor(audioPos)
-                pendingVideoSeekUs = audioPos * 1000L
-            },
-            onPausedRefresh = { audioPos ->
-                pendingVideoSeekUs = audioPos * 1000L
-                runOnGLThread { renderFrame() }
-            },
-        )
+        playbackManager.syncWithAudio(audioPlayer)
     }
 
     // ─── Background Music ────────────────────────────────────────
@@ -819,9 +569,8 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
                 existingPlayer = bgMusicPlayer,
                 dataSourceSetup = { setDataSource(context, uri) },
                 volume = bgMusicVolume,
-                startImmediately = runtimeState.isPlaying,
+                startImmediately = playbackManager.isPlaying(),
             )
-            publishPlaybackState()
         }
     }
 
@@ -830,38 +579,34 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         mainHandler.post {
             bgMusicPlayer?.release()
             bgMusicPlayer = null
-            publishPlaybackState()
         }
     }
 
     override fun setBackgroundMusicVolume(volume: Float) {
         bgMusicVolume = volume.coerceIn(0f, 1f)
         bgMusicPlayer?.setVolume(bgMusicVolume, bgMusicVolume)
-        publishPlaybackState()
     }
 
     override fun getBackgroundMusicVolume(): Float = bgMusicVolume
 
     override fun getBackgroundMusicUri(): Uri? = bgMusicUri
 
+    override fun hasBackgroundMusic(): Boolean = bgMusicUri != null
+
     private fun publishPlaybackState() {
-        val trimSnapshot = trimSessionController.snapshot()
-        _diagnosticsState.value = PlaybackStatePublisher.diagnostics(
-            runtimeState = runtimeState,
-            previewFrameState = previewFrameState,
-        )
         val (aspectW, aspectH) = getOutputAspectRatio()
-        _playbackState.value = PlaybackStatePublisher.playback(
-            runtimeState = runtimeState,
-            trimSnapshot = trimSnapshot,
-            currentPositionMs = getCurrentPositionMs(),
+        val trim = playbackManager.getCommittedTrim()
+        _playbackState.value = PlaybackState(
+            isPlaying = playbackManager.isPlaying(),
+            currentTimeMs = playbackManager.getCurrentPositionMs(),
             durationMs = getDurationMs(),
             hasGameplay = hasGameplayVideo(),
             hasSubtitles = hasSubtitles(),
             aspectRatio = if (aspectH != 0f) aspectW / aspectH else 9f / 16f,
+            mainTrimStart = trim.first,
+            mainTrimEnd = trim.second,
+            trimActiveHandle = if (playbackManager.isInTrimMode()) "START" else null,
+            isTrimLooping = playbackManager.isPlaying() && playbackManager.isInTrimMode(),
         )
-        lastPublishedPositionMs = _playbackState.value.currentTimeMs
     }
-
-    override fun hasBackgroundMusic(): Boolean = bgMusicUri != null
 }

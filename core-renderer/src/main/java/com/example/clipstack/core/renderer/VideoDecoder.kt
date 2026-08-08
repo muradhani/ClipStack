@@ -79,9 +79,9 @@ class VideoDecoder(
     @Volatile
     private var running = false
 
-    // Coroutine-based decode loop on CPU-optimized dispatcher (Default instead of IO)
-    // Default is better for CPU-intensive work like video decoding
-    private val decoderScope = CoroutineScope(Dispatchers.Default.limitedParallelism(1))
+    // Coroutine-based decode loop on IO dispatcher with limited parallelism.
+    // IO provides a dedicated thread that won't compete with GL rendering on Default.
+    private val decoderScope = CoroutineScope(Dispatchers.IO.limitedParallelism(1))
     private var decodeJob: Job? = null
     private val signalLock: ReentrantLock = ReentrantLock()
     private val signalCondition: Condition = signalLock.newCondition()
@@ -247,11 +247,8 @@ class VideoDecoder(
                                             // Cap at 33ms to avoid excessive blocking
                                             val delayMs = (aheadUs / 1000).coerceIn(1, 33)
                                             delay(delayMs)
-                                        } else if (aheadUs > -5000) { // Within 5ms tolerance
-                                            // Very close to sync - small yield to prevent tight loop
-                                            delay(1)
                                         }
-                                        // If significantly behind (< -5ms), decode immediately to catch up
+                                        // If within tolerance or behind, release immediately
                                     }
                                     // If no clock (Long.MAX_VALUE), decode as fast as possible
                                 }
@@ -341,7 +338,7 @@ class VideoDecoder(
                 // Playback mode: 10ms timeout (balanced between responsiveness and CPU)
                 val timeoutUs = when (mode) {
                     is FramePacingMode.Preview -> 1000L      // 1ms - aggressive for scrubbing
-                    is FramePacingMode.Playback -> 10_000L   // 10ms - balanced
+                    is FramePacingMode.Playback -> 5000L     // 5ms - tight for smooth playback
                     else -> 1000L                             // 1ms - default fast
                 }
                 val info = MediaCodec.BufferInfo()

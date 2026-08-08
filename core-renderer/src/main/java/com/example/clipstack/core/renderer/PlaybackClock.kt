@@ -3,9 +3,9 @@ package com.example.clipstack.core.renderer
 internal class PlaybackClock(
     private val nanoTimeProvider: () -> Long = System::nanoTime,
 ) {
-    private var positionMs = 0L
-    private var playbackOriginMs = 0L
-    private var playbackOriginNano = 0L
+    @Volatile private var positionMs = 0L
+    @Volatile private var playbackOriginMs = 0L
+    @Volatile private var playbackOriginNano = 0L
 
     fun reset(positionMs: Long = 0L) {
         this.positionMs = positionMs
