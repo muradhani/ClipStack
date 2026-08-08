@@ -44,6 +44,7 @@ class EditorViewModelTest {
 
     private fun createViewModel(fake: FakePlaybackController = controller) = EditorViewModel(
         playbackController = fake,
+        playbackStateSource = PlaybackStateSource(fake),
         togglePlayPause = TogglePlayPauseUseCase(fake),
         seekPlayback = SeekPlaybackUseCase(fake),
         scrubTimeline = ScrubTimelineUseCase(fake),
@@ -84,32 +85,44 @@ class EditorViewModelTest {
     fun `skip back seeks 5 seconds earlier`() {
         controller.currentPosition = 7_000L
         setStateWithDuration(10_000L)
+        controller.publish()
+        testDispatcher.scheduler.runCurrent()
+        controller.calls.clear()
         viewModel.onIntent(EditorIntent.SkipBack)
-        assertTrue(controller.calls.last().startsWith("seekTo(2000)"))
+        assertEquals("seekTo(2000, false)", controller.calls.last())
     }
 
     @Test
     fun `skip back clamps to zero`() {
         controller.currentPosition = 2_000L
         setStateWithDuration(10_000L)
+        controller.publish()
+        testDispatcher.scheduler.runCurrent()
+        controller.calls.clear()
         viewModel.onIntent(EditorIntent.SkipBack)
-        assertTrue(controller.calls.last().startsWith("seekTo(0)"))
+        assertEquals("seekTo(0, false)", controller.calls.last())
     }
 
     @Test
     fun `skip forward seeks 5 seconds later`() {
         controller.currentPosition = 3_000L
         setStateWithDuration(10_000L)
+        controller.publish()
+        testDispatcher.scheduler.runCurrent()
+        controller.calls.clear()
         viewModel.onIntent(EditorIntent.SkipForward)
-        assertTrue(controller.calls.last().startsWith("seekTo(8000)"))
+        assertEquals("seekTo(8000, false)", controller.calls.last())
     }
 
     @Test
     fun `skip forward clamps to duration`() {
         controller.currentPosition = 8_000L
         setStateWithDuration(10_000L)
+        controller.publish()
+        testDispatcher.scheduler.runCurrent()
+        controller.calls.clear()
         viewModel.onIntent(EditorIntent.SkipForward)
-        assertTrue(controller.calls.last().startsWith("seekTo(10000)"))
+        assertEquals("seekTo(10000, false)", controller.calls.last())
     }
 
     @Test
@@ -341,33 +354,33 @@ class EditorViewModelTest {
         assertEquals(before, state)
     }
 
-    // ── Playback polling ─────────────────────────────────────────────
+    // ── Playback observation ─────────────────────────────────────────
 
     @Test
-    fun `polling syncs duration and position from controller`() {
+    fun `observation syncs duration and position from controller`() {
         controller.duration = 20_000L
         controller.currentPosition = 5_000L
-        testDispatcher.scheduler.advanceTimeBy(50)
+        controller.publish()
         testDispatcher.scheduler.runCurrent()
         assertEquals(20_000L, state.durationMs)
         assertEquals(5_000L, state.currentTimeMs)
     }
 
     @Test
-    fun `polling skips updates while seeking`() {
+    fun `observation skips updates while seeking`() {
         setStateWithDuration(10_000L)
         viewModel.onIntent(EditorIntent.ScrubStart(0.5f))
         controller.currentPosition = 9_000L
-        testDispatcher.scheduler.advanceTimeBy(50)
+        controller.publish()
         testDispatcher.scheduler.runCurrent()
         assertEquals(5_000L, state.currentTimeMs)
     }
 
     @Test
-    fun `polling detects track presence`() {
+    fun `observation detects track presence`() {
         controller.gameplayPresent = true
         controller.subtitlesPresent = true
-        testDispatcher.scheduler.advanceTimeBy(1_100)
+        controller.publish()
         testDispatcher.scheduler.runCurrent()
         assertTrue(state.hasGameplay)
         assertTrue(state.hasSubs)
@@ -404,19 +417,19 @@ class EditorViewModelTest {
         method.invoke(localVm)
 
         assertTrue(localController.calls.contains("pause"))
-        assertTrue(localController.calls.contains("seekTo(0)"))
+        assertTrue(localController.calls.any { it.startsWith("seekTo(0,") })
     }
 
     // ── Helpers ──────────────────────────────────────────────────────
 
     private fun setStateWithDuration(durationMs: Long) {
         controller.duration = durationMs
-        testDispatcher.scheduler.advanceTimeBy(50)
+        controller.publish()
         testDispatcher.scheduler.runCurrent()
     }
 
     private fun pollOnce() {
-        testDispatcher.scheduler.advanceTimeBy(50)
+        controller.publish()
         testDispatcher.scheduler.runCurrent()
     }
 

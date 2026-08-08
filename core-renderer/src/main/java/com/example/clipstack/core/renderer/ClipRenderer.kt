@@ -44,10 +44,11 @@ class ClipRenderer(
         val format = extractor.videoFormat
         val w = format?.getInteger(MediaFormat.KEY_WIDTH) ?: 0
         val h = format?.getInteger(MediaFormat.KEY_HEIGHT) ?: 0
-        rotation = try {
-            if (format?.containsKey(MediaFormat.KEY_ROTATION) == true)
-                format.getInteger(MediaFormat.KEY_ROTATION) else 0
-        } catch (_: Exception) { 0 }
+        rotation = if (format?.containsKey(MediaFormat.KEY_ROTATION) == true) {
+            format.getInteger(MediaFormat.KEY_ROTATION)
+        } else {
+            0
+        }
 
         if (rotation == 90 || rotation == 270) {
             videoWidth = h; videoHeight = w

@@ -4,7 +4,6 @@ import android.content.Context
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
-import android.util.Log
 
 /**
  * Wraps MediaExtractor to simplify video track extraction.
@@ -18,11 +17,10 @@ class VideoExtractor(private val context: Context, private val uri: Uri) {
         private set
 
     init {
-        try {
-            extractor.setDataSource(context, uri, null)
-            findVideoTrack()
-        } catch (e: Exception) {
-            Log.e("VideoExtractor", "Error setting data source: ${e.message}")
+        extractor.setDataSource(context, uri, null)
+        findVideoTrack()
+        check(videoTrackIndex >= 0 && videoFormat != null) {
+            "No video track found for uri=$uri"
         }
     }
 

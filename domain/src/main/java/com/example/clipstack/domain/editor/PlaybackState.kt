@@ -1,0 +1,10 @@
+package com.example.clipstack.domain.editor
+
+data class PlaybackState(
+    val isPlaying: Boolean = false,
+    val currentTimeMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val hasGameplay: Boolean = false,
+    val hasSubtitles: Boolean = false,
+    val aspectRatio: Float = 9f / 16f,
+)
