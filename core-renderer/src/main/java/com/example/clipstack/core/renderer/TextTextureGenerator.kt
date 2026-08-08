@@ -21,33 +21,37 @@ class TextTextureGenerator {
             textSize = subtitle.fontSize
             color = subtitle.color
             typeface = Typeface.DEFAULT_BOLD
-            textAlign = Paint.Align.CENTER
+            isSubpixelText = true
         }
 
+        val strokeWidth = subtitle.fontSize * 0.1f
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = subtitle.fontSize
             color = subtitle.strokeColor
             style = Paint.Style.STROKE
-            strokeWidth = subtitle.fontSize * 0.1f
+            this.strokeWidth = strokeWidth
             typeface = Typeface.DEFAULT_BOLD
-            textAlign = Paint.Align.CENTER
+            isSubpixelText = true
         }
 
-        // Measure text
+        // Measure precisely including the stroke
         val bounds = android.graphics.Rect()
-        paint.getTextBounds(subtitle.text, 0, subtitle.text.length, bounds)
-
-        val padding = 20
-        val width = bounds.width() + padding * 2
-        val height = bounds.height() + padding * 2
+        strokePaint.getTextBounds(subtitle.text, 0, subtitle.text.length, bounds)
+        
+        // Use a 4px buffer to prevent anti-aliasing trim at the edges
+        val width = bounds.width() + 4
+        val height = bounds.height() + 4
 
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(android.graphics.Color.TRANSPARENT)
         val canvas = Canvas(bitmap)
 
-        // Draw stroke first
-        canvas.drawText(subtitle.text, width / 2f, height / 2f - bounds.exactCenterY(), strokePaint)
-        // Draw text fill
-        canvas.drawText(subtitle.text, width / 2f, height / 2f - bounds.exactCenterY(), paint)
+        // Draw so the ink is exactly centered with a 2px safety buffer
+        val x = -bounds.left.toFloat() + 2f
+        val y = -bounds.top.toFloat() + 2f
+        
+        canvas.drawText(subtitle.text, x, y, strokePaint)
+        canvas.drawText(subtitle.text, x, y, paint)
 
         return bitmap
     }

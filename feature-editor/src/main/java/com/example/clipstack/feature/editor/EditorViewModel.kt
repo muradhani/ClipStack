@@ -66,6 +66,10 @@ class EditorViewModel(
             is EditorIntent.TrackDragStart  -> handleTrackDragStart(intent.track, intent.touchFraction, intent.thresholdFraction)
             is EditorIntent.TrackDragUpdate -> handleTrackDragUpdate(intent.track, intent.dragFraction)
             is EditorIntent.TrackDragEnd    -> handleTrackDragEnd(intent.track)
+
+            is EditorIntent.SubtitleTransformStart -> handleSubtitleTransformStart()
+            is EditorIntent.SubtitleTransform      -> handleSubtitleTransform(intent.deltaX, intent.deltaY, intent.scaleFactor)
+            is EditorIntent.SubtitleTransformEnd   -> handleSubtitleTransformEnd()
         }
     }
 
@@ -245,6 +249,39 @@ class EditorViewModel(
         }
 
         reduce { copy(isDragging = false, activeDragTrack = null, activeDragMode = null) }
+    }
+
+    private fun handleSubtitleTransformStart() {
+        val pos = playbackController.getActiveSubtitlePos()
+        val size = playbackController.getActiveSubtitleSize()
+        reduce { 
+            copy(
+                isTransformingSubtitle = true,
+                activeSubtitlePos = pos?.let { androidx.compose.ui.geometry.Offset(it.first, it.second) },
+                activeSubtitleSize = size?.let { androidx.compose.ui.geometry.Size(it.first, it.second) }
+            ) 
+        }
+    }
+
+    private fun handleSubtitleTransform(deltaX: Float, deltaY: Float, scaleFactor: Float) {
+        playbackController.updateSubtitleTransform(deltaX, deltaY, scaleFactor)
+        // Refresh position for the UI overlay
+        val pos = playbackController.getActiveSubtitlePos()
+        val size = playbackController.getActiveSubtitleSize()
+        reduce { 
+            copy(
+                activeSubtitlePos = pos?.let { androidx.compose.ui.geometry.Offset(it.first, it.second) },
+                activeSubtitleSize = size?.let { androidx.compose.ui.geometry.Size(it.first, it.second) }
+            )
+        }
+    }
+
+    private fun handleSubtitleTransformEnd() {
+        reduce { copy(isTransformingSubtitle = false, activeSubtitlePos = null, activeSubtitleSize = null) }
+    }
+
+    fun hitTestSubtitle(x: Float, y: Float): Boolean {
+        return playbackController.hitTestSubtitle(x, y)
     }
 
     // ── Helpers ──────────────────────────────────────────────────────

@@ -32,6 +32,10 @@ data class EditorUiState(
     val isDragging: Boolean = false,
     val activeDragTrack: TrackType? = null,
     val activeDragMode: DragMode? = null,
+    // Subtitle transformation state
+    val isTransformingSubtitle: Boolean = false,
+    val activeSubtitlePos: androidx.compose.ui.geometry.Offset? = null,
+    val activeSubtitleSize: androidx.compose.ui.geometry.Size? = null,
 ) {
     val trimStartMs: Long get() = (mainStart * durationMs).toLong()
     val trimEndMs: Long get() = (mainEnd * durationMs).toLong()

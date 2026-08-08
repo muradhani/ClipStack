@@ -13,6 +13,10 @@ class TestRenderer : BaseRenderer() {
         // Do nothing for test renderer
     }
 
+    override fun reset() {
+        colorAlpha = 0f
+    }
+
     override fun onSurfaceCreated() {
         // Initialization if needed
     }

@@ -15,7 +15,7 @@ import com.example.clipstack.domain.VideoClip
  */
 class ClipRenderer(
     private val context: Context,
-    private val clip: VideoClip
+    val clip: VideoClip
 ) : SurfaceTexture.OnFrameAvailableListener {
 
     private var surfaceTexture: SurfaceTexture? = null
