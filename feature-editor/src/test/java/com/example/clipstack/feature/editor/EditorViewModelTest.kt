@@ -4,7 +4,7 @@ import androidx.lifecycle.ViewModel
 import com.example.clipstack.domain.editor.DragMode
 import com.example.clipstack.domain.editor.TrackType
 import com.example.clipstack.domain.editor.UndoRedoManager
-import com.example.clipstack.domain.usecase.ScrubTimelineUseCase
+import com.example.clipstack.domain.usecase.PreviewTimelineUseCase
 import com.example.clipstack.domain.usecase.SeekPlaybackUseCase
 import com.example.clipstack.domain.usecase.SetTrimModeUseCase
 import com.example.clipstack.domain.usecase.TrimInteractionUseCase
@@ -49,7 +49,7 @@ class EditorViewModelTest {
         playbackStateSource = PlaybackStateSource(fake),
         togglePlayPause = TogglePlayPauseUseCase(fake),
         seekPlayback = SeekPlaybackUseCase(fake),
-        scrubTimeline = ScrubTimelineUseCase(fake),
+        previewTimeline = PreviewTimelineUseCase(fake),
         updateTrim = UpdateTrimUseCase(fake),
         setTrimMode = SetTrimModeUseCase(fake),
         trimInteraction = TrimInteractionUseCase(fake, UpdateTrimUseCase(fake)),
