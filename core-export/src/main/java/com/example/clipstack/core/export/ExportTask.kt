@@ -63,7 +63,7 @@ class ExportTask(
             engine.loadVideo(config.mainVideoUri)
             config.gameplayVideoUri?.let { engine.addGameplayVideo(it) }
             engine.setLayout(config.layout)
-            config.subtitles.forEach { engine.addSubtitle(it.text) }
+            config.subtitles.forEach { engine.addSubtitle(it) }
 
             delay(DECODER_WARMUP_DELAY_MS)
 

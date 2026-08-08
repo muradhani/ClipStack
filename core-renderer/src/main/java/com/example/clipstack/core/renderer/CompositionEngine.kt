@@ -19,6 +19,7 @@ import java.util.UUID
  */
 class CompositionEngine(private val context: Context) : BaseRenderer() {
 
+    @Volatile
     private var timeline = Timeline()
     private var mainRenderer: ClipRenderer? = null
     private var gameplayRenderer: ClipRenderer? = null
@@ -43,22 +44,78 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     @Volatile private var mainTrimStartFrac = 0f
     @Volatile private var mainTrimEndFrac = 1f
 
-    fun addSubtitle(text: String, color: Int = android.graphics.Color.WHITE, positionY: Float = 0.75f) {
+    fun addSubtitle(subtitle: Subtitle) {
+        updateTimeline(timeline.copy(subtitles = timeline.subtitles + subtitle))
+    }
+
+    fun clearSubtitles() {
+        updateTimeline(timeline.copy(subtitles = emptyList()))
+    }
+
+    fun addSubtitle(
+        text: String,
+        startTimeMs: Long = 0,
+        endTimeMs: Long = 100000,
+        color: Int = android.graphics.Color.WHITE,
+        fontSize: Float = 48f,
+        positionX: Float = 0.5f,
+        positionY: Float = 0.75f
+    ) {
         val sub = Subtitle(
             id = UUID.randomUUID().toString(),
             text = text,
-            startTimeMs = 0,
-            endTimeMs = 100000,
+            startTimeMs = startTimeMs,
+            endTimeMs = endTimeMs,
             color = color,
+            fontSize = fontSize,
+            positionX = positionX,
             positionY = positionY
         )
-        updateTimeline(timeline.copy(subtitles = timeline.subtitles + sub))
+        addSubtitle(sub)
     }
 
     override fun loadVideo(uri: Uri) {
         mainVideoUri = uri
+        _positionMs = 0L
+        _isPlaying = false
+        _audioStarted = false
+        _playbackOriginNano = 0L
+        pendingVideoSeekUs = 0L
+        mainTrimStartFrac = 0f
+        mainTrimEndFrac = 1f
+        
         updateTimeline(timeline.copy(mainVideo = VideoClip(UUID.randomUUID().toString(), uri, 0, 0, 0)))
         initAudioPlayer(uri)
+    }
+
+    override fun reset() {
+        mainHandler.post {
+            audioPlayer?.release()
+            audioPlayer = null
+            bgMusicPlayer?.release()
+            bgMusicPlayer = null
+        }
+        _positionMs = 0L
+        _isPlaying = false
+        _audioStarted = false
+        _playbackOriginNano = 0L
+        pendingVideoSeekUs = Long.MIN_VALUE
+        mainTrimStartFrac = 0f
+        mainTrimEndFrac = 1f
+        mainVideoUri = null
+        bgMusicUri = null
+        aspectRatio = 9f to 16f
+        
+        timeline = Timeline()
+        runOnGLThread {
+            mainRenderer?.release()
+            gameplayRenderer?.release()
+            mainRenderer = null
+            gameplayRenderer = null
+            subtitleRenderer.clearCache()
+            calculateMatrices()
+            renderFrame()
+        }
     }
 
     fun addGameplayVideo(uri: Uri) {
@@ -67,6 +124,101 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
 
     fun setLayout(layout: LayoutType) {
         updateTimeline(timeline.copy(layout = layout))
+    }
+
+    override fun updateSubtitleTransform(deltaX: Float, deltaY: Float, scaleFactor: Float) {
+        val currentMs = getCurrentPositionMs()
+        
+        synchronized(this) {
+            val activeSubId = timeline.subtitles.find { 
+                currentMs >= it.startTimeMs && currentMs < it.endTimeMs 
+            }?.id ?: return
+
+            val newSubtitles = timeline.subtitles.map { sub ->
+                if (sub.id == activeSubId) {
+                    sub.copy(
+                        positionX = (sub.positionX + deltaX).coerceIn(0f, 1f),
+                        positionY = (sub.positionY + deltaY).coerceIn(0f, 1f),
+                        fontSize = (sub.fontSize * scaleFactor).coerceIn(12f, 250f),
+                        widthFraction = (sub.widthFraction * scaleFactor).coerceIn(0.1f, 0.95f),
+                        heightFraction = (sub.heightFraction * scaleFactor).coerceIn(0.05f, 0.5f)
+                    )
+                } else {
+                    sub
+                }
+            }
+            this.timeline = timeline.copy(subtitles = newSubtitles)
+        }
+        
+        // Immediate redraw - skip heavy prepareRenderers() during real-time drag
+        if (glReady) {
+            runOnGLThread { renderFrame() }
+        }
+    }
+
+    override fun hitTestSubtitle(x: Float, y: Float): Boolean {
+        // x, y are fractions 0..1 of the surface dimensions
+        val currentMs = getCurrentPositionMs()
+        
+        // Find a subtitle that is active or near-active
+        val activeSub = timeline.subtitles.find { 
+            currentMs >= (it.startTimeMs - 500) && currentMs <= (it.endTimeMs + 500)
+        } ?: return false
+        
+        // Use the fixed boundaries for hit testing
+        val halfW = (activeSub.widthFraction / 2f) + 0.05f 
+        val halfH = (activeSub.heightFraction / 2f) + 0.05f
+        
+        val dx = Math.abs(x - activeSub.positionX)
+        val dy = Math.abs(y - activeSub.positionY)
+        
+        return dx < halfW && dy < halfH
+    }
+
+    override fun getActiveSubtitlePos(): Pair<Float, Float>? {
+        val currentMs = getCurrentPositionMs()
+        val activeSub = timeline.subtitles.find { 
+            currentMs >= it.startTimeMs && currentMs < it.endTimeMs 
+        } ?: return null
+        return activeSub.positionX to activeSub.positionY
+    }
+
+    override fun getActiveSubtitleSize(): Pair<Float, Float>? {
+        val currentMs = getCurrentPositionMs()
+        val activeSub = timeline.subtitles.find { 
+            currentMs >= it.startTimeMs && currentMs < it.endTimeMs 
+        } ?: return null
+        
+        if (width <= 0 || height <= 0) return 0f to 0f
+        
+        val fontSizeFactor = activeSub.fontSize / 128f
+        val strokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { 
+            textSize = 128f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = 128f * 0.1f
+            textAlign = android.graphics.Paint.Align.CENTER
+            isSubpixelText = true
+        }
+        val bounds = android.graphics.Rect()
+        strokePaint.getTextBounds(activeSub.text, 0, activeSub.text.length, bounds)
+        
+        var fw: Float = ((bounds.width().toFloat() + 4f) / width.toFloat()) * fontSizeFactor
+        var fh: Float = ((bounds.height().toFloat() + 4f) / height.toFloat()) * fontSizeFactor
+        
+        // Apply shrink-to-fit constraints to the UI box size too
+        if (fw > activeSub.widthFraction) {
+            val ratio = activeSub.widthFraction / fw
+            fw *= ratio
+            fh *= ratio
+        }
+        if (fh > activeSub.heightFraction) {
+            val ratio = activeSub.heightFraction / fh
+            fw *= ratio
+            fh *= ratio
+        }
+
+        return fw to fh
     }
 
     // ─── Playback Control ─────────────────────────────────────────
@@ -249,13 +401,20 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
     private fun updateTimeline(newTimeline: Timeline) {
         this.timeline = newTimeline
         if (glReady) {
-            runOnGLThread { prepareRenderers() }
+            runOnGLThread { 
+                prepareRenderers()
+                renderFrame() // Ensure preview updates immediately
+            }
         }
+        // Also trigger a frame sync to ensure decoders are up to date
+        // and any UI based on getCurrentPositionMs is refreshed.
+        syncPlaybackWithAudio()
     }
 
     private fun prepareRenderers() {
         timeline.mainVideo?.let { clip ->
-            if (mainRenderer == null) {
+            if (mainRenderer == null || mainRenderer?.clip?.id != clip.id) {
+                mainRenderer?.release()
                 mainRenderer = ClipRenderer(context, clip)
                 mainRenderer?.prepare()
             }
@@ -265,7 +424,8 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
         }
 
         timeline.gameplayVideo?.let { clip ->
-            if (gameplayRenderer == null) {
+            if (gameplayRenderer == null || gameplayRenderer?.clip?.id != clip.id) {
+                gameplayRenderer?.release()
                 gameplayRenderer = ClipRenderer(context, clip)
                 gameplayRenderer?.prepare()
             }
@@ -347,7 +507,17 @@ class CompositionEngine(private val context: Context) : BaseRenderer() {
 
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
-        subtitleRenderer.render(timeline.subtitles, width, height)
+        
+        // Only render subtitles that are active at the current time
+        if (width > 0 && height > 0) {
+            val activeSubtitles = synchronized(this) {
+                timeline.subtitles.filter { sub ->
+                    currentMs >= sub.startTimeMs && currentMs < sub.endTimeMs
+                }
+            }
+            subtitleRenderer.render(activeSubtitles, width, height)
+        }
+        
         GLES30.glDisable(GLES30.GL_BLEND)
     }
 

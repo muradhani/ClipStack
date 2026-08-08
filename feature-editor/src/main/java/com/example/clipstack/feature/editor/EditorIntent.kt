@@ -36,4 +36,9 @@ sealed interface EditorIntent {
     ) : EditorIntent
 
     data class TrackDragEnd(val track: TrackType) : EditorIntent
+
+    // Subtitle transformation
+    data object SubtitleTransformStart : EditorIntent
+    data class SubtitleTransform(val deltaX: Float, val deltaY: Float, val scaleFactor: Float) : EditorIntent
+    data object SubtitleTransformEnd : EditorIntent
 }

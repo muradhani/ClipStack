@@ -140,8 +140,10 @@ class VideoDecoder(
                         }
                     }
                 }
-            } catch (_: IllegalStateException) {
-                // Codec was flushed concurrently — skip this frame
+            } catch (e: RuntimeException) {
+                // Codec might be in an inconsistent state during a concurrent flush() or stop().
+                // We catch all RuntimeExceptions (like IllegalStateException or CodecException)
+                // to prevent crashes during rapid scrubbing.
                 return -1L
             }
             return -1L
