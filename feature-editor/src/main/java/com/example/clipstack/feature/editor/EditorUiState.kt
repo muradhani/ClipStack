@@ -1,7 +1,9 @@
 package com.example.clipstack.feature.editor
 
 import com.example.clipstack.domain.editor.DragMode
+import com.example.clipstack.domain.editor.TrackTrimState
 import com.example.clipstack.domain.editor.TrackType
+import com.example.clipstack.domain.editor.TrimState
 import com.example.clipstack.domain.editor.TrimSnapshot
 
 /**
@@ -10,17 +12,10 @@ import com.example.clipstack.domain.editor.TrimSnapshot
 data class EditorUiState(
     // Playback
     val isPlaying: Boolean = false,
-    val progress: Float = 0f,
     val currentTimeMs: Long = 0L,
     val durationMs: Long = 0L,
     val isSeeking: Boolean = false,
-    // Trim positions (fractions 0..1)
-    val mainStart: Float = 0f,
-    val mainEnd: Float = 1f,
-    val gameStart: Float = 0f,
-    val gameEnd: Float = 1f,
-    val subStart: Float = 0f,
-    val subEnd: Float = 1f,
+    val trimState: TrimState = TrimState(),
     // Track existence
     val hasGameplay: Boolean = false,
     val hasSubs: Boolean = false,
@@ -32,12 +27,14 @@ data class EditorUiState(
     val activeDragTrack: TrackType? = null,
     val activeDragMode: DragMode? = null,
 ) {
-    val trimStartMs: Long get() = (mainStart * durationMs).toLong()
-    val trimEndMs: Long get() = (mainEnd * durationMs).toLong()
+    val progress: Float get() = if (durationMs > 0) currentTimeMs.toFloat() / durationMs.toFloat() else 0f
+    val mainTrim: TrackTrimState get() = trimState.main
+    val gameplayTrim: TrackTrimState get() = trimState.gameplay
+    val subtitleTrim: TrackTrimState get() = trimState.subtitles
+    val trimStartMs: Long get() = (mainTrim.start * durationMs).toLong()
+    val trimEndMs: Long get() = (mainTrim.end * durationMs).toLong()
     val trimDurationMs: Long get() = (trimEndMs - trimStartMs).coerceAtLeast(1L)
     val posInTrimMs: Long get() = (currentTimeMs - trimStartMs).coerceIn(0L, trimDurationMs)
 
-    fun toTrimSnapshot() = TrimSnapshot(
-        mainStart, mainEnd, gameStart, gameEnd, subStart, subEnd,
-    )
+    fun toTrimSnapshot(): TrimSnapshot = trimState.toSnapshot()
 }

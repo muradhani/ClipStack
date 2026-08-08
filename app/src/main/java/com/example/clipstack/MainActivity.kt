@@ -18,7 +18,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.clipstack.common.ui.theme.ClipStackTheme
 import com.example.clipstack.core.renderer.VideoEngine
-import com.example.clipstack.core.renderer.CompositionEngine
 import com.example.clipstack.feature.editor.EditorScreen
 import com.example.clipstack.feature.editor.AudioScreen
 import com.example.clipstack.feature.editor.AspectRatioScreen
@@ -31,9 +30,11 @@ import com.example.clipstack.feature.home.SplashScreen
 import com.example.clipstack.feature.project.LayoutSelectionScreen
 import com.example.clipstack.feature.project.MediaPickerScreen
 import com.example.clipstack.feature.settings.SettingsScreen
-import com.example.clipstack.domain.LayoutType
 import com.example.clipstack.data.ProjectRepository
 import com.example.clipstack.data.SettingsRepository
+import com.example.clipstack.domain.LayoutType
+import com.example.clipstack.core.renderer.EditorEngine
+import com.example.clipstack.session.EditorSessionCoordinator
 import org.koin.android.ext.android.inject
 
 import android.Manifest
@@ -43,16 +44,18 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
+import androidx.compose.runtime.mutableStateOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.util.UUID
 
 class MainActivity : ComponentActivity() {
 
     private val videoEngine: VideoEngine by inject()
+    private val editorEngine: EditorEngine by inject()
     private val projectRepository: ProjectRepository by inject()
     private val settingsRepository: SettingsRepository by inject()
-    private var currentProjectId: String = UUID.randomUUID().toString()
+    private val editorSessionCoordinator: EditorSessionCoordinator by inject()
+    private val sessionState = mutableStateOf(EditorSessionCoordinator.EditorSessionState())
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -87,16 +90,6 @@ class MainActivity : ComponentActivity() {
 
             ClipStackTheme(darkTheme = isDark) {
                 val navController = rememberNavController()
-                // Tracks whether the picker is being opened for a gameplay video
-                var isPickingGameplay by remember { mutableStateOf(false) }
-                // Track the current main video URI for transcription
-                var currentVideoUri by remember { mutableStateOf<Uri?>(null) }
-                // Track output aspect ratio for preview
-                var aspectRatio by remember { mutableStateOf(9f / 16f) }
-                // Loading overlay for project restore
-                var isLoadingProject by remember { mutableStateOf(false) }
-                // Display name of the main video file
-                var videoFileName by remember { mutableStateOf("Project.mp4") }
 
                 NavHost(navController = navController, startDestination = "splash") {
                     composable("splash") {
@@ -113,8 +106,7 @@ class MainActivity : ComponentActivity() {
                             .collectAsState(initial = emptyList())
                         HomeScreen(
                             onNewProject = {
-                                currentProjectId = UUID.randomUUID().toString()
-                                isPickingGameplay = false
+                                sessionState.value = editorSessionCoordinator.startNewProject(sessionState.value)
                                 navController.navigate("picker")
                             },
                             onOpenSettings = { navController.navigate("settings") },
@@ -127,48 +119,23 @@ class MainActivity : ComponentActivity() {
                             },
                             onOpenProject = { projectId ->
                                 val project = recentProjects.find { it.id == projectId } ?: return@HomeScreen
-                                isLoadingProject = true
-                                currentProjectId = projectId
-                                val engine = videoEngine as? CompositionEngine
-                                // Restore project state into the engine
-                                project.mainVideoUri?.let { uri ->
-                                    val parsedUri = Uri.parse(uri)
-                                    currentVideoUri = parsedUri
-                                    videoFileName = resolveFileName(parsedUri)
-                                    videoEngine.loadVideo(parsedUri)
+                                sessionState.value = sessionState.value.copy(isLoadingProject = true)
+                                val restored = editorSessionCoordinator.restoreProject(project, ::resolveFileName)
+                                sessionState.value = restored.state
+                                if (restored.openEditor) {
+                                    navController.navigate("editor") { popUpTo("home") }
                                 }
-                                project.gameplayVideoUri?.let { uri ->
-                                    engine?.addGameplayVideo(Uri.parse(uri))
-                                }
-                                val layout = try { LayoutType.valueOf(project.layout) } catch (_: Exception) { LayoutType.FULL_SCREEN }
-                                engine?.setLayout(layout)
-                                engine?.setOutputAspectRatio(project.aspectRatioW, project.aspectRatioH)
-                                aspectRatio = project.aspectRatioW / project.aspectRatioH
-                                videoEngine.setMainTrimFraction(project.trimStart, project.trimEnd)
-                                project.bgMusicUri?.let { uri ->
-                                    engine?.setBackgroundMusic(Uri.parse(uri))
-                                    engine?.setBackgroundMusicVolume(project.bgMusicVolume)
-                                }
-                                project.subtitles.forEach { text ->
-                                    engine?.addSubtitle(text)
-                                }
-                                isLoadingProject = false
-                                navController.navigate("editor") { popUpTo("home") }
                             }
                         )
                     }
                     composable("picker") {
                         MediaPickerScreen(
                             onMediaSelected = { item ->
-                                if (isPickingGameplay) {
-                                    (videoEngine as? CompositionEngine)?.addGameplayVideo(item.uri)
-                                    isPickingGameplay = false
+                                if (sessionState.value.isPickingGameplay) {
+                                    sessionState.value = editorSessionCoordinator.onGameplayMediaSelected(sessionState.value, item.uri)
                                     navController.navigate("layout")
                                 } else {
-                                    currentVideoUri = item.uri
-                                    videoFileName = resolveFileName(item.uri)
-                                    videoEngine.loadVideo(item.uri)
-                                    (videoEngine as? CompositionEngine)?.setLayout(LayoutType.FULL_SCREEN)
+                                    sessionState.value = editorSessionCoordinator.onMainMediaSelected(sessionState.value, item.uri, ::resolveFileName)
                                     navController.navigate("editor") {
                                         popUpTo("home")
                                     }
@@ -180,7 +147,7 @@ class MainActivity : ComponentActivity() {
                     composable("layout") {
                         LayoutSelectionScreen(
                             onLayoutSelected = { layout ->
-                                (videoEngine as? CompositionEngine)?.setLayout(layout)
+                                sessionState.value = editorSessionCoordinator.applyLayout(sessionState.value, layout)
                                 // Pop back to editor if it's already on the stack
                                 val popped = navController.popBackStack("editor", inclusive = false)
                                 if (!popped) {
@@ -196,33 +163,33 @@ class MainActivity : ComponentActivity() {
                         EditorScreen(
                             videoEngine = videoEngine,
                             onBack = {
-                                saveCurrentProject()
+                                saveCurrentProject(sessionState.value)
                                 navController.popBackStack()
                             },
                             onExport = {
-                                saveCurrentProject()
+                                saveCurrentProject(sessionState.value)
                                 navController.navigate("export")
                             },
                             onLayout = { navController.navigate("layout") },
                             onGameplay = {
-                                isPickingGameplay = true
+                                sessionState.value = editorSessionCoordinator.beginGameplayPicker(sessionState.value)
                                 navController.navigate("picker")
                             },
                             onSubtitles = { navController.navigate("transcription") },
                             onAudio = { navController.navigate("audio") },
                             onAspectRatio = { navController.navigate("aspect_ratio") },
-                            previewAspectRatio = aspectRatio,
-                            projectTitle = videoFileName,
+                            previewAspectRatio = sessionState.value.aspectRatio,
+                            projectTitle = sessionState.value.videoFileName,
                         )
                     }
                     composable("transcription") {
                         TranscriptionScreen(
                             videoEngine = videoEngine,
-                            videoUri = currentVideoUri,
+                            videoUri = sessionState.value.currentVideoUri,
                             onBack = { navController.popBackStack() },
                             onApplySubtitles = { segments ->
                                 segments.forEach { seg ->
-                                    (videoEngine as? CompositionEngine)?.addSubtitle(seg.text)
+                                    editorSessionCoordinator.addSubtitle(seg.text)
                                 }
                                 navController.popBackStack()
                             }
@@ -232,7 +199,7 @@ class MainActivity : ComponentActivity() {
                         SubtitleScreen(
                             onBack = { navController.popBackStack() },
                             onSave = { text, style, color, posY ->
-                                (videoEngine as? CompositionEngine)?.addSubtitle(text, color, posY / 100f)
+                                editorSessionCoordinator.addSubtitle(text, color, posY / 100f)
                                 navController.popBackStack()
                             }
                         )
@@ -240,10 +207,11 @@ class MainActivity : ComponentActivity() {
                     composable("audio") {
                         AudioScreen(
                             videoEngine = videoEngine,
+                            editorEngine = editorEngine,
                             onBack = { navController.popBackStack() },
                             onPickBackgroundMusic = {
                                 onMusicPicked = { uri ->
-                                    (videoEngine as? CompositionEngine)?.setBackgroundMusic(uri)
+                                    editorSessionCoordinator.setBackgroundMusic(uri)
                                 }
                                 musicPickerLauncher.launch("audio/*")
                             }
@@ -253,8 +221,7 @@ class MainActivity : ComponentActivity() {
                         AspectRatioScreen(
                             onBack = { navController.popBackStack() },
                             onApply = { w, h ->
-                                aspectRatio = w / h
-                                (videoEngine as? CompositionEngine)?.setOutputAspectRatio(w, h)
+                                sessionState.value = editorSessionCoordinator.applyAspectRatio(sessionState.value, w, h)
                                 navController.popBackStack()
                             }
                         )
@@ -262,7 +229,7 @@ class MainActivity : ComponentActivity() {
                     composable("export") {
                         val exportViewModel: ExportViewModel by inject()
                         val durationMs = videoEngine.getDurationMs()
-                        val (trimStart, trimEnd) = (videoEngine as? CompositionEngine)?.getTrimRange() ?: (0f to 1f)
+                        val (trimStart, trimEnd) = editorSessionCoordinator.currentTrimRange()
                         val trimmedDurationMs = ((trimEnd - trimStart) * durationMs).toLong()
                         ExportScreen(
                             viewModel = exportViewModel,
@@ -308,7 +275,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 // Loading overlay for project restore
-                if (isLoadingProject) {
+                if (sessionState.value.isLoadingProject) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -343,29 +310,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun saveCurrentProject() {
-        val engine = videoEngine as? CompositionEngine ?: return
-        val mainUri = engine.getMainVideoUri() ?: return
-        val timeline = engine.getTimeline()
-        val (trimStart, trimEnd) = engine.getTrimRange()
-        val (aw, ah) = engine.getOutputAspectRatio()
-
-        val saved = ProjectRepository.SavedProject(
-            id = currentProjectId,
-            name = "Project",
-            mainVideoUri = mainUri.toString(),
-            gameplayVideoUri = timeline.gameplayVideo?.uri?.toString(),
-            layout = timeline.layout.name,
-            aspectRatioW = aw,
-            aspectRatioH = ah,
-            trimStart = trimStart,
-            trimEnd = trimEnd,
-            bgMusicUri = engine.getBackgroundMusicUri()?.toString(),
-            bgMusicVolume = engine.getBackgroundMusicVolume(),
-            subtitles = timeline.subtitles.map { it.text },
-            createdAt = System.currentTimeMillis()
-        )
-        lifecycleScope.launch(Dispatchers.IO) { projectRepository.saveProject(saved) }
+    private fun saveCurrentProject(state: EditorSessionCoordinator.EditorSessionState) {
+        editorSessionCoordinator.buildSavePayload(state)?.let { saved ->
+            lifecycleScope.launch(Dispatchers.IO) { projectRepository.saveProject(saved) }
+        }
     }
 
     override fun onDestroy() {

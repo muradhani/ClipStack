@@ -44,20 +44,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.clipstack.common.ui.theme.LocalClipStackColors
 import com.example.clipstack.common.ui.theme.Violet
+import com.example.clipstack.core.renderer.EditorEngine
 import com.example.clipstack.core.renderer.VideoEngine
 
 @Composable
 fun AudioScreen(
     videoEngine: VideoEngine,
+    editorEngine: EditorEngine,
     onBack: () -> Unit,
     onPickBackgroundMusic: () -> Unit = {},
 ) {
     val colors = LocalClipStackColors.current
     var volume by remember { mutableFloatStateOf(1f) }
     var isMuted by remember { mutableStateOf(false) }
-    val engine = videoEngine as? com.example.clipstack.core.renderer.CompositionEngine
-    var hasBgMusic by remember { mutableStateOf(engine?.hasBackgroundMusic() ?: false) }
-    var bgVolume by remember { mutableFloatStateOf(engine?.getBackgroundMusicVolume() ?: 0.5f) }
+    var hasBgMusic by remember { mutableStateOf(editorEngine.hasBackgroundMusic()) }
+    var bgVolume by remember { mutableFloatStateOf(editorEngine.getBackgroundMusicVolume()) }
 
     Column(
         modifier = Modifier
@@ -203,7 +204,7 @@ fun AudioScreen(
                             shape = RoundedCornerShape(8.dp),
                             color = Color(0xFFFF5252).copy(alpha = 0.15f),
                             modifier = Modifier.clickable {
-                                engine?.removeBackgroundMusic()
+                                editorEngine.removeBackgroundMusic()
                                 hasBgMusic = false
                             },
                         ) {
@@ -245,7 +246,7 @@ fun AudioScreen(
                         value = bgVolume,
                         onValueChange = {
                             bgVolume = it
-                            engine?.setBackgroundMusicVolume(it)
+                            editorEngine.setBackgroundMusicVolume(it)
                         },
                         modifier = Modifier.fillMaxWidth(),
                         colors = SliderDefaults.colors(

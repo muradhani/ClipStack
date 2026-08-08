@@ -22,6 +22,7 @@ dependencies {
     implementation(libs.compose.icons.core)
     implementation(libs.compose.icons.extended)
     implementation(project(":common-ui"))
+    implementation(project(":core-player"))
     implementation(project(":core-renderer"))
     implementation(project(":domain"))
 
@@ -34,6 +35,5 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
 }
-
 
 

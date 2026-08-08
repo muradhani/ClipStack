@@ -338,7 +338,7 @@ fun EditorScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         TimelineTrack("MAIN VIDEO", projectTitle, Violet,
                             track = com.example.clipstack.domain.editor.TrackType.MAIN,
-                            startFraction = state.mainStart, endFraction = state.mainEnd,
+                            startFraction = state.mainTrim.start, endFraction = state.mainTrim.end,
                             isDragging = state.isDragging && state.activeDragTrack == com.example.clipstack.domain.editor.TrackType.MAIN,
                             durationMs = state.durationMs,
                             onIntent = onIntent,
@@ -346,7 +346,7 @@ fun EditorScreen(
                         if (state.hasGameplay) {
                             TimelineTrack("GAMEPLAY", "Gameplay overlay", Green,
                                 track = com.example.clipstack.domain.editor.TrackType.GAME,
-                                startFraction = state.gameStart, endFraction = state.gameEnd,
+                                startFraction = state.gameplayTrim.start, endFraction = state.gameplayTrim.end,
                                 isDragging = state.isDragging && state.activeDragTrack == com.example.clipstack.domain.editor.TrackType.GAME,
                                 durationMs = state.durationMs,
                                 onIntent = onIntent,
@@ -355,7 +355,7 @@ fun EditorScreen(
                         if (state.hasSubs) {
                             TimelineTrack("SUBTITLES", "Text overlay", Amber,
                                 track = com.example.clipstack.domain.editor.TrackType.SUB,
-                                startFraction = state.subStart, endFraction = state.subEnd,
+                                startFraction = state.subtitleTrim.start, endFraction = state.subtitleTrim.end,
                                 isDragging = state.isDragging && state.activeDragTrack == com.example.clipstack.domain.editor.TrackType.SUB,
                                 durationMs = state.durationMs,
                                 onIntent = onIntent,
