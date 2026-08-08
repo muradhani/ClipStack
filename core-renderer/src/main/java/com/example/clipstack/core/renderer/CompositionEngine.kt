@@ -288,11 +288,16 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
     override fun play() {
         val dur = getDurationMs()
         val trimSnapshot = trimSessionController.snapshot()
-        val startPos = if (trimSnapshot.isInTrimMode) {
-            trimPlaybackPolicy.trimStartPositionMs(
+        val shouldLoopTrim = runtimeState.trimModeActive && trimSnapshot.isInTrimMode
+        val startPos = if (shouldLoopTrim) {
+            val current = getCurrentPositionMs()
+            val trimWindow = trimPlaybackPolicy.resolveWindow(
                 durationMs = dur,
                 trimStartFrac = trimSnapshot.draftStartFrac,
+                trimEndFrac = trimSnapshot.draftEndFrac,
             )
+            val endExclusive = (trimWindow.endMs - 1L).coerceAtLeast(trimWindow.startMs)
+            current.coerceIn(trimWindow.startMs, endExclusive)
         } else {
             trimPlaybackPolicy.resolveResumePosition(
             currentPositionMs = playbackClock.storedPositionMs(),
@@ -383,6 +388,11 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
     }
 
     override fun enterTrimMode() {
+        val wasPlaying = runtimeState.isPlaying
+        if (wasPlaying) {
+            audioPlaybackCoordinator.pause(audioPlayer, bgMusicPlayer)
+            playbackClock.pause(getDurationMs())
+        }
         trimSessionController.enterTrimMode()
         runtimeState = playbackTransitionReducer.reduce(
             runtimeState,
@@ -588,13 +598,12 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
                 durationMs = getDurationMs(),
                 trimStartFrac = trimSnapshot.draftStartFrac,
                 trimEndFrac = trimSnapshot.draftEndFrac,
+                loopWhenBoundaryReached = runtimeState.trimModeActive && trimSnapshot.isInTrimMode,
             )
-            if (stopDecision.shouldStop) {
-                if (runtimeState.trimModeActive && trimSnapshot.isInTrimMode) {
-                    val loopStartMs = trimPlaybackPolicy.trimStartPositionMs(
-                        durationMs = getDurationMs(),
-                        trimStartFrac = trimSnapshot.draftStartFrac,
-                    )
+            when (stopDecision.action) {
+                TrimBoundaryAction.NONE -> Unit
+                TrimBoundaryAction.LOOP_TO_START -> {
+                    val loopStartMs = stopDecision.targetPositionMs
                     pendingVideoSeekUs = loopStartMs * 1000L
                     playbackClock.anchor(loopStartMs)
                     runtimeState = playbackTransitionReducer.reduce(
@@ -608,16 +617,16 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
                     mainRenderer?.seekTo(loopStartMs * 1000L)
                     gameplayRenderer?.seekTo(loopStartMs * 1000L)
                     return
-                } else {
-                    playbackClock.seekTo(stopDecision.stopPositionMs, isPlaying = false)
-
+                }
+                TrimBoundaryAction.PAUSE_AT_END -> {
+                    playbackClock.seekTo(stopDecision.targetPositionMs, isPlaying = false)
                     audioPlayer?.pause()
-                    audioPlayer?.seekTo(stopDecision.stopPositionMs.toInt())
+                    audioPlayer?.seekTo(stopDecision.targetPositionMs.toInt())
                     bgMusicPlayer?.pause()
-                    lastPublishedPositionMs = stopDecision.stopPositionMs
+                    lastPublishedPositionMs = stopDecision.targetPositionMs
                     runtimeState = playbackTransitionReducer.reduce(
                         runtimeState,
-                        PlaybackRuntimeEvent.StopAt(stopDecision.stopPositionMs),
+                        PlaybackRuntimeEvent.StopAt(stopDecision.targetPositionMs),
                     )
                     publishPlaybackState()
                 }

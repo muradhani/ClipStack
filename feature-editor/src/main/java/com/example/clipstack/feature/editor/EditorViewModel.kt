@@ -10,7 +10,7 @@ import com.example.clipstack.domain.editor.PlaybackObserver
 import com.example.clipstack.domain.editor.PlaybackController
 import com.example.clipstack.domain.editor.TrackType
 import com.example.clipstack.domain.editor.UndoRedoManager
-import com.example.clipstack.domain.usecase.ScrubTimelineUseCase
+import com.example.clipstack.domain.usecase.PreviewTimelineUseCase
 import com.example.clipstack.domain.usecase.SeekPlaybackUseCase
 import com.example.clipstack.domain.usecase.SetTrimModeUseCase
 import com.example.clipstack.domain.usecase.TrimInteractionUseCase
@@ -29,7 +29,7 @@ class EditorViewModel(
     private val playbackStateSource: PlaybackStateSource,
     private val togglePlayPause: TogglePlayPauseUseCase,
     private val seekPlayback: SeekPlaybackUseCase,
-    private val scrubTimeline: ScrubTimelineUseCase,
+    private val previewTimeline: PreviewTimelineUseCase,
     private val updateTrim: UpdateTrimUseCase,
     private val setTrimMode: SetTrimModeUseCase,
     private val trimInteraction: TrimInteractionUseCase,
@@ -166,8 +166,7 @@ class EditorViewModel(
 
     private fun handleScrubStart(fraction: Float) {
         val s = _uiState.value
-        scrubTimeline.onStart(s.isPlaying)
-        val result = scrubTimeline.onUpdate(fraction, s.durationMs)
+        val result = previewTimeline.scrubStart(fraction, s.durationMs, s.isPlaying)
         reduce {
             copy(
                 isPlaying = false,
@@ -179,12 +178,12 @@ class EditorViewModel(
     }
 
     private fun handleScrubUpdate(fraction: Float) {
-        val result = scrubTimeline.onUpdate(fraction, _uiState.value.durationMs)
+        val result = previewTimeline.scrubUpdate(fraction, _uiState.value.durationMs)
         reduce { copy(progress = result.progress, currentTimeMs = result.positionMs) }
     }
 
     private fun handleScrubEnd() {
-        val resumed = scrubTimeline.onEnd(_uiState.value.currentTimeMs)
+        val resumed = previewTimeline.scrubEnd(_uiState.value.currentTimeMs)
         reduce { copy(isPlaying = resumed, isSeeking = false) }
     }
 
@@ -324,7 +323,7 @@ class EditorViewModel(
     }
 
     private fun handleUpdateTrimPreview(start: Float, end: Float, anchorToStart: Boolean) {
-        val result = trimInteraction.preview(start, end, _uiState.value.durationMs, anchorToStart)
+        val result = previewTimeline.previewTrim(start, end, _uiState.value.durationMs, anchorToStart)
         reduce {
             copy(
                 mainStart = result.start,
@@ -410,7 +409,7 @@ class EditorViewModel(
                         playbackStateSource = PlaybackStateSource(controller),
                         togglePlayPause = TogglePlayPauseUseCase(controller),
                         seekPlayback = SeekPlaybackUseCase(controller),
-                        scrubTimeline = ScrubTimelineUseCase(controller),
+                        previewTimeline = PreviewTimelineUseCase(controller),
                         updateTrim = UpdateTrimUseCase(controller),
                         setTrimMode = SetTrimModeUseCase(controller),
                         trimInteraction = TrimInteractionUseCase(controller, UpdateTrimUseCase(controller)),
