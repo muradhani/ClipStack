@@ -14,7 +14,7 @@ import com.example.clipstack.domain.editor.PlaybackController
 interface VideoEngine : PlaybackController {
     // Rendering surface
     fun attachSurface(surface: Surface, width: Int, height: Int)
-    fun detachSurface()
+    fun detachSurface(surface: Surface? = null)
     fun loadVideo(uri: Uri)
     fun reset()
     fun renderFrame()
@@ -30,6 +30,7 @@ interface VideoEngine : PlaybackController {
     override fun getCurrentPositionMs(): Long = 0L
     override fun getDurationMs(): Long = 0L
     override fun setMainTrimFraction(start: Float, end: Float) {}
+    override fun getMainTrimRange(): Pair<Float, Float> = 0f to 1f
     override fun getOutputAspectRatio(): Pair<Float, Float>
     override fun setOutputAspectRatio(width: Float, height: Float)
     override fun hasGameplayVideo(): Boolean = false

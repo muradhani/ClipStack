@@ -76,7 +76,7 @@ class ExportViewModel(
         val bitRate = calculateBitrate(quality, resolution, fps)
 
         val timeline = engine.getTimeline()
-        val (trimStart, trimEnd) = engine.getTrimRange()
+        val (trimStart, trimEnd) = engine.getMainTrimRange()
 
         val outputDir = File(application.cacheDir, EXPORT_CACHE_DIR).apply { mkdirs() }
         val outputFile = File(outputDir, "ClipStack_${System.currentTimeMillis()}.mp4")

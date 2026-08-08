@@ -53,6 +53,8 @@ class FakePlaybackController : PlaybackController {
         calls += "setMainTrimFraction($start, $end)"
     }
 
+    override fun getMainTrimRange(): Pair<Float, Float> = mainTrimStart to mainTrimEnd
+
     override fun getOutputAspectRatio(): Pair<Float, Float> = aspectW to aspectH
 
     override fun setOutputAspectRatio(width: Float, height: Float) {
@@ -64,6 +66,15 @@ class FakePlaybackController : PlaybackController {
     override fun hasGameplayVideo(): Boolean = gameplayPresent
 
     override fun hasSubtitles(): Boolean = subtitlesPresent
+
+    override fun updateSubtitleTransform(deltaX: Float, deltaY: Float, scaleFactor: Float) {
+        calls += "updateSubtitleTransform($deltaX, $deltaY, $scaleFactor)"
+    }
+
+    override fun hitTestSubtitle(x: Float, y: Float): Boolean = false
+
+    override fun getActiveSubtitlePos(): Pair<Float, Float>? = null
+    override fun getActiveSubtitleSize(): Pair<Float, Float>? = null
 
     override fun syncPlaybackWithAudio() {
         calls += "syncPlaybackWithAudio"
