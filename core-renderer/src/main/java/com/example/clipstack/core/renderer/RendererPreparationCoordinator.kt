@@ -19,10 +19,12 @@ internal class RendererPreparationCoordinator(
         val preparedMainRenderer = prepareRenderer(
             currentRenderer = currentMainRenderer,
             clip = timeline.mainVideo,
+            isMaster = true
         )
         val preparedGameplayRenderer = prepareRenderer(
             currentRenderer = currentGameplayRenderer,
             clip = timeline.gameplayVideo,
+            isMaster = false
         )
         return PreparedRenderers(
             mainRenderer = preparedMainRenderer,
@@ -33,6 +35,7 @@ internal class RendererPreparationCoordinator(
     private fun prepareRenderer(
         currentRenderer: ClipRenderer?,
         clip: com.example.clipstack.domain.VideoClip?,
+        isMaster: Boolean
     ): ClipRenderer? {
         if (clip == null) {
             currentRenderer?.cleanup()
@@ -42,6 +45,6 @@ internal class RendererPreparationCoordinator(
             return currentRenderer
         }
         currentRenderer?.cleanup()
-        return ClipRenderer(context, clip).apply { prepare() }
+        return ClipRenderer(context, clip).apply { prepare(isMaster) }
     }
 }

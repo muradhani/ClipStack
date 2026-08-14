@@ -1,11 +1,13 @@
 package com.example.clipstack.core.renderer
 
 import android.content.Context
-import android.media.MediaPlayer
 import android.net.Uri
 import android.opengl.GLES30
 import android.os.Handler
 import android.os.Looper
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import com.example.clipstack.domain.LayoutType
 import com.example.clipstack.domain.editor.PlaybackDiagnostics
 import com.example.clipstack.domain.editor.PlaybackDiagnosticsObserver
@@ -44,13 +46,11 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val compositionScope = CoroutineScope(Dispatchers.Default)
-    private val audioPlaybackCoordinator = AudioPlaybackCoordinator(mainHandler)
     private val layoutMatrixCalculator = LayoutMatrixCalculator()
     private val rendererPreparationCoordinator = RendererPreparationCoordinator(context)
 
     private val playbackManager = PlaybackManager(
         clock = PlaybackClock(),
-        audio = audioPlaybackCoordinator,
         mainHandler = mainHandler,
         requestGlRender = { if (glReady) renderFrame() },
         flushDecoders = { positionUs ->
@@ -61,8 +61,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         },
     )
 
-    private var audioPlayer: MediaPlayer? = null
-    private var bgMusicPlayer: MediaPlayer? = null
+    private var bgMusicPlayer: ExoPlayer? = null
     private var mainVideoUri: Uri? = null
     private var bgMusicUri: Uri? = null
     @Volatile private var bgMusicVolume = 0.5f
@@ -129,13 +128,10 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
             requiresRendererPreparation = true,
             requiresAudioSync = false,
         )
-        initAudioPlayer(uri)
     }
 
     override fun reset() {
         mainHandler.post {
-            audioPlayer?.release()
-            audioPlayer = null
             bgMusicPlayer?.release()
             bgMusicPlayer = null
         }
@@ -279,32 +275,53 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
 
     override fun play() {
         playbackManager.setDuration(getDurationMs())
-        playbackManager.play(audioPlayer, bgMusicPlayer)
+        playbackManager.play() // Audio handled by ClipRenderer
+        mainHandler.post {
+            bgMusicPlayer?.play()
+        }
     }
 
     override fun playFrom(positionMs: Long) {
         playbackManager.setDuration(getDurationMs())
-        playbackManager.playFrom(positionMs, audioPlayer, bgMusicPlayer)
+        playbackManager.playFrom(positionMs)
+        mainHandler.post {
+            bgMusicPlayer?.seekTo(positionMs)
+            bgMusicPlayer?.play()
+        }
     }
 
     override fun pause() {
         playbackManager.setDuration(getDurationMs())
-        playbackManager.pause(audioPlayer, bgMusicPlayer)
+        playbackManager.pause()
+        mainHandler.post {
+            bgMusicPlayer?.pause()
+        }
     }
 
     override fun seekTo(positionMs: Long, videoOnly: Boolean) {
         playbackManager.setDuration(getDurationMs())
-        playbackManager.seekTo(positionMs, audioPlayer, videoOnly)
+        playbackManager.seekTo(positionMs, videoOnly)
+        if (!videoOnly) {
+            mainHandler.post {
+                bgMusicPlayer?.seekTo(positionMs)
+            }
+        }
     }
 
     override fun seekPreviewTo(positionMs: Long) {
         playbackManager.setDuration(getDurationMs())
-        playbackManager.seekPreviewTo(positionMs, audioPlayer, bgMusicPlayer)
+        playbackManager.seekPreviewTo(positionMs)
+        mainHandler.post {
+            bgMusicPlayer?.pause()
+        }
     }
 
     override fun enterTrimMode() {
         playbackManager.setDuration(getDurationMs())
-        playbackManager.enterTrimMode(audioPlayer, bgMusicPlayer)
+        playbackManager.enterTrimMode()
+        mainHandler.post {
+            bgMusicPlayer?.pause()
+        }
     }
 
     override fun updateTrimPreview(start: Float, end: Float, anchorToStart: Boolean) {
@@ -314,26 +331,29 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
 
     override fun applyTrimPreview() {
         playbackManager.setDuration(getDurationMs())
-        playbackManager.applyTrim(audioPlayer)
+        playbackManager.applyTrim()
     }
 
     override fun exitTrimMode() {
         playbackManager.setDuration(getDurationMs())
-        playbackManager.exitTrimMode(audioPlayer)
+        playbackManager.exitTrimMode()
     }
 
     override fun isPlaying(): Boolean = playbackManager.isPlaying()
 
     override fun getCurrentPositionMs(): Long {
         playbackManager.setDuration(getDurationMs())
+        // Sync with main renderer player if possible
+        val mainPos = mainRenderer?.getCurrentPositionMs() ?: 0L
+        if (mainPos > 0 && isPlaying()) return mainPos
         return playbackManager.getCurrentPositionMs()
     }
 
     override fun getDurationMs(): Long {
-        val apDur = (audioPlayer?.duration?.toLong() ?: 0L).coerceAtLeast(0L)
-        if (apDur > 0) return apDur
-        val mainDur = timeline.mainVideo?.durationMs ?: 0L
+        val mainDur = mainRenderer?.getDurationMs() ?: 0L
         if (mainDur > 0) return mainDur
+        val timelineDur = timeline.mainVideo?.durationMs ?: 0L
+        if (timelineDur > 0) return timelineDur
         return 0L
     }
 
@@ -346,23 +366,15 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
 
     override fun setVolume(volume: Float) {
         val vol = volume.coerceIn(0f, 1f)
-        audioPlayer?.setVolume(vol, vol)
+        runOnGLThread {
+            mainRenderer?.setVolume(vol)
+        }
     }
 
     // ─── Audio ───────────────────────────────────────────────────
 
-    private fun initAudioPlayer(uri: Uri) {
-        mainHandler.post {
-            audioPlayer?.release()
-            audioPlayer = MediaPlayer().apply {
-                setDataSource(context, uri)
-                prepare()
-                setOnCompletionListener {
-                    playbackManager.pause(audioPlayer, bgMusicPlayer)
-                }
-            }
-            playbackManager.setDuration(getDurationMs())
-        }
+    private fun initAudioPlayer() {
+        // Audio is handled by ClipRenderer's ExoPlayer now
     }
 
     // ─── Timeline & Rendering ────────────────────────────────────
@@ -395,15 +407,6 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         )
         mainRenderer = preparedRenderers.mainRenderer
         gameplayRenderer = preparedRenderers.gameplayRenderer
-        val clockProvider: () -> Long = {
-            if (playbackManager.isPlaying()) {
-                playbackManager.getCurrentPositionMs() * 1000L
-            } else {
-                Long.MAX_VALUE
-            }
-        }
-        mainRenderer?.playbackClockUs = clockProvider
-        gameplayRenderer?.playbackClockUs = clockProvider
     }
 
     override fun onSurfaceCreated() {
@@ -446,7 +449,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
 
         // Let PlaybackManager handle trim boundaries, looping, and A/V sync
         playbackManager.setDuration(getDurationMs())
-        playbackManager.onFrameTick(audioPlayer, bgMusicPlayer)
+        playbackManager.onFrameTick() // Audio handled by ExoPlayer
 
         // Sync published state for UI (time slider) — throttle to ~20fps to avoid
         // flooding main thread with Compose recompositions that delay Choreographer
@@ -466,14 +469,14 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
             RenderIntent.PlayForward -> mainRenderer?.render(mainMatrix)
             is RenderIntent.ShowFrame -> mainRenderer?.renderPausedFrame(mainMatrix, intent.positionUs)
             is RenderIntent.ShowPreview -> mainRenderer?.renderPreview(
-                mainMatrix, intent.positionUs, intent.requestVersion, intent.anchorToStart,
+                mainMatrix, intent.positionUs, intent.requestVersion,
             )
         }
         val gameplayFrame: PresentedFrame? = when (intent) {
             RenderIntent.PlayForward -> gameplayRenderer?.render(gameplayMatrix)
             is RenderIntent.ShowFrame -> gameplayRenderer?.renderPausedFrame(gameplayMatrix, intent.positionUs)
             is RenderIntent.ShowPreview -> gameplayRenderer?.renderPreview(
-                gameplayMatrix, intent.positionUs, intent.requestVersion, intent.anchorToStart,
+                gameplayMatrix, intent.positionUs, intent.requestVersion,
             )
         }
 
@@ -518,9 +521,6 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
 
     override fun release() {
         mainHandler.post {
-            audioPlaybackCoordinator.cancelPendingStart(audioPlayer)
-            audioPlayer?.release()
-            audioPlayer = null
             bgMusicPlayer?.release()
             bgMusicPlayer = null
         }
@@ -557,7 +557,9 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
     }
 
     override fun syncPlaybackWithAudio() {
-        playbackManager.syncWithAudio(audioPlayer)
+        // ExoPlayer handles its own sync, but we might want to sync PlaybackManager to it
+        val mainPos = mainRenderer?.getCurrentPositionMs() ?: return
+        playbackManager.syncWithExternalClock(mainPos)
     }
 
     // ─── Background Music ────────────────────────────────────────
@@ -565,12 +567,14 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
     override fun setBackgroundMusic(uri: Uri) {
         bgMusicUri = uri
         mainHandler.post {
-            bgMusicPlayer = audioPlaybackCoordinator.createBackgroundMusicPlayer(
-                existingPlayer = bgMusicPlayer,
-                dataSourceSetup = { setDataSource(context, uri) },
-                volume = bgMusicVolume,
-                startImmediately = playbackManager.isPlaying(),
-            )
+            bgMusicPlayer?.release()
+            bgMusicPlayer = ExoPlayer.Builder(context).build().apply {
+                setMediaItem(MediaItem.fromUri(uri))
+                repeatMode = Player.REPEAT_MODE_ALL
+                volume = bgMusicVolume
+                prepare()
+                if (playbackManager.isPlaying()) play()
+            }
         }
     }
 
@@ -584,7 +588,9 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
 
     override fun setBackgroundMusicVolume(volume: Float) {
         bgMusicVolume = volume.coerceIn(0f, 1f)
-        bgMusicPlayer?.setVolume(bgMusicVolume, bgMusicVolume)
+        mainHandler.post {
+            bgMusicPlayer?.volume = bgMusicVolume
+        }
     }
 
     override fun getBackgroundMusicVolume(): Float = bgMusicVolume

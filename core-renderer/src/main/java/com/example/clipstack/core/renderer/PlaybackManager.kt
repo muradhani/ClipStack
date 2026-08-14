@@ -1,6 +1,5 @@
 package com.example.clipstack.core.renderer
 
-import android.media.MediaPlayer
 import android.os.Handler
 import com.example.clipstack.domain.editor.PlaybackState
 import com.example.clipstack.domain.editor.PreviewMode
@@ -17,7 +16,6 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 internal class PlaybackManager(
     private val clock: PlaybackClock,
-    private val audio: AudioPlaybackCoordinator,
     private val mainHandler: Handler,
     private val requestGlRender: () -> Unit,
     private val flushDecoders: (positionUs: Long) -> Unit,
@@ -77,52 +75,34 @@ internal class PlaybackManager(
         requestGlRender()
     }
 
-    fun play(audioPlayer: MediaPlayer?, bgPlayer: MediaPlayer?) {
+    fun play() {
         val pos = resolvePlayPosition()
         clock.reset(pos)
         clock.anchor(pos)
-        audioSynced = false
+        audioSynced = true // Assume synced for now, or sync later via onFrameTick
         phase = Phase.Playing(looping = trimDraft != null)
         previewVersion++
         _renderIntent.value = RenderIntent.PlayForward
-        // Start decoder immediately so frames are produced while audio seeks
+        // Start decoder immediately
         flushDecoders(pos * 1000L)
         publishState()
         requestGlRender()
-
-        audio.startPlayback(audioPlayer, bgPlayer, pos) {
-            if (phase is Phase.Playing && !audioSynced) {
-                // Audio is ready — re-anchor clock to audio time for drift correction
-                clock.anchor(pos)
-                audioSynced = true
-                publishState()
-            }
-        }
     }
 
-    fun playFrom(positionMs: Long, audioPlayer: MediaPlayer?, bgPlayer: MediaPlayer?) {
+    fun playFrom(positionMs: Long) {
         clock.reset(positionMs)
         clock.anchor(positionMs)
-        audioSynced = false
+        audioSynced = true
         phase = Phase.Playing(looping = trimDraft != null)
         previewVersion++
         _renderIntent.value = RenderIntent.PlayForward
-        // Start decoder immediately so frames are produced while audio seeks
+        // Start decoder immediately
         flushDecoders(positionMs * 1000L)
         publishState()
-
-        audio.startPlayback(audioPlayer, bgPlayer, positionMs) {
-            if (phase is Phase.Playing && !audioSynced) {
-                clock.anchor(positionMs)
-                audioSynced = true
-                publishState()
-            }
-        }
     }
 
-    fun pause(audioPlayer: MediaPlayer?, bgPlayer: MediaPlayer?) {
+    fun pause() {
         val pos = if (isPlaying()) clock.pause(durationMs) else clock.storedPositionMs()
-        audio.pause(audioPlayer, bgPlayer)
         audioSynced = false
         phase = Phase.Paused(pos)
         previewVersion++
@@ -131,7 +111,7 @@ internal class PlaybackManager(
         requestGlRender()
     }
 
-    fun seekTo(positionMs: Long, audioPlayer: MediaPlayer?, videoOnly: Boolean = false) {
+    fun seekTo(positionMs: Long, videoOnly: Boolean = false) {
         clock.seekTo(positionMs, isPlaying = isPlaying())
         if (isPlaying()) {
             clock.anchor(positionMs)
@@ -140,15 +120,11 @@ internal class PlaybackManager(
             previewVersion++
             _renderIntent.value = RenderIntent.ShowFrame(positionMs * 1000L)
         }
-        if (!videoOnly) {
-            audioPlayer?.seekTo(positionMs.toInt())
-        }
         publishState()
         requestGlRender()
     }
 
-    fun seekPreviewTo(positionMs: Long, audioPlayer: MediaPlayer?, bgPlayer: MediaPlayer?) {
-        audio.pause(audioPlayer, bgPlayer)
+    fun seekPreviewTo(positionMs: Long) {
         audioSynced = false
         phase = Phase.Scrubbing(resumeOnEnd = false)
         seekAndShowPreview(positionMs, anchorToStart = trimAnchorToStart)
@@ -156,10 +132,9 @@ internal class PlaybackManager(
 
     // ─── Scrub ─────────────────────────────────────────────────────
 
-    fun scrubStart(isPlaying: Boolean, audioPlayer: MediaPlayer?, bgPlayer: MediaPlayer?) {
+    fun scrubStart(isPlaying: Boolean) {
         if (isPlaying) {
             clock.pause(durationMs)
-            audio.pause(audioPlayer, bgPlayer)
         }
         audioSynced = false
         phase = Phase.Scrubbing(resumeOnEnd = isPlaying)
@@ -169,23 +144,21 @@ internal class PlaybackManager(
         seekAndShowPreview(positionMs, anchorToStart = true)
     }
 
-    fun scrubEnd(positionMs: Long, audioPlayer: MediaPlayer?, bgPlayer: MediaPlayer?) {
+    fun scrubEnd(positionMs: Long) {
         val resume = (phase as? Phase.Scrubbing)?.resumeOnEnd ?: false
         if (resume) {
-            playFrom(positionMs, audioPlayer, bgPlayer)
+            playFrom(positionMs)
         } else {
             phase = Phase.Paused(positionMs)
             seekAndShowPreview(positionMs, anchorToStart = true)
-            audioPlayer?.seekTo(positionMs.toInt())
         }
     }
 
     // ─── Trim ──────────────────────────────────────────────────────
 
-    fun enterTrimMode(audioPlayer: MediaPlayer?, bgPlayer: MediaPlayer?) {
+    fun enterTrimMode() {
         if (isPlaying()) {
             clock.pause(durationMs)
-            audio.pause(audioPlayer, bgPlayer)
         }
         trimDraft = trimStart to trimEnd
         val pos = getCurrentPositionMs()
@@ -206,21 +179,21 @@ internal class PlaybackManager(
         seekAndShowPreview(pos, anchorToStart = anchorToStart)
     }
 
-    fun applyTrim(audioPlayer: MediaPlayer?) {
+    fun applyTrim() {
         val draft = trimDraft ?: return
         trimStart = draft.first
         trimEnd = draft.second
         trimDraft = null
         val startPos = (trimStart * durationMs).toLong()
         phase = Phase.Paused(startPos)
-        seekTo(startPos, audioPlayer, videoOnly = false)
+        seekTo(startPos, videoOnly = false)
         publishState()
     }
 
-    fun exitTrimMode(audioPlayer: MediaPlayer?) {
+    fun exitTrimMode() {
         trimDraft = null
         val pos = getCurrentPositionMs()
-        seekTo(pos, audioPlayer, videoOnly = false)
+        seekTo(pos, videoOnly = false)
         publishState()
     }
 
@@ -234,12 +207,12 @@ internal class PlaybackManager(
 
     // ─── Frame Tick (called from onDrawFrame when playing) ─────────
 
-    fun onFrameTick(audioPlayer: MediaPlayer?, bgPlayer: MediaPlayer?) {
+    fun onFrameTick(currentAudioPosMs: Long? = null) {
         if (phase !is Phase.Playing) return
 
         // Periodic A/V drift check
         if (++frameSyncCounter % 30 == 0) {
-            syncWithAudio(audioPlayer)
+            syncWithExternalClock(currentAudioPosMs)
         }
 
         val pos = getCurrentPositionMs()
@@ -250,35 +223,31 @@ internal class PlaybackManager(
             if (playing.looping) {
                 // Loop back to start
                 clock.anchor(windowStart)
-                audioPlayer?.seekTo(windowStart.toInt())
-                bgPlayer?.pause()
                 flushDecoders(windowStart * 1000L)
                 previewVersion++
                 publishState()
             } else {
                 // Stop at end
-                pause(audioPlayer, bgPlayer)
+                pause()
             }
         } else if (pos < windowStart - 1200L) {
             // Drifted before start — loop or stop
             val playing = phase as Phase.Playing
             if (playing.looping) {
                 clock.anchor(windowStart)
-                audioPlayer?.seekTo(windowStart.toInt())
                 flushDecoders(windowStart * 1000L)
             } else {
-                pause(audioPlayer, bgPlayer)
+                pause()
             }
         }
     }
 
-    fun syncWithAudio(audioPlayer: MediaPlayer?) {
+    fun syncWithExternalClock(externalPosMs: Long?) {
         if (!isPlaying() || !clock.isAnchored()) return
-        val mediaPlayer = audioPlayer ?: return
-        val audioPos = mediaPlayer.currentPosition.toLong()
+        val pos = externalPosMs ?: return
         val expected = clock.currentPositionMs(durationMs, isPlaying = true)
-        if (kotlin.math.abs(audioPos - expected) > 300L) {
-            clock.anchor(audioPos)
+        if (kotlin.math.abs(pos - expected) > 300L) {
+            clock.anchor(pos)
         }
     }
 
