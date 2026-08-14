@@ -10,13 +10,7 @@ import com.example.clipstack.domain.editor.PlaybackObserver
 import com.example.clipstack.domain.editor.PlaybackController
 import com.example.clipstack.domain.editor.TrackType
 import com.example.clipstack.domain.editor.UndoRedoManager
-import com.example.clipstack.domain.usecase.PreviewTimelineUseCase
-import com.example.clipstack.domain.usecase.SeekPlaybackUseCase
-import com.example.clipstack.domain.usecase.SetTrimModeUseCase
-import com.example.clipstack.domain.usecase.TrimInteractionUseCase
-import com.example.clipstack.domain.usecase.TogglePlayPauseUseCase
 import com.example.clipstack.domain.usecase.TrackDragUseCase
-import com.example.clipstack.domain.usecase.UpdateTrimUseCase
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,12 +21,6 @@ import kotlinx.coroutines.launch
 class EditorViewModel(
     private val playbackController: PlaybackController,
     private val playbackStateSource: PlaybackStateSource,
-    private val togglePlayPause: TogglePlayPauseUseCase,
-    private val seekPlayback: SeekPlaybackUseCase,
-    private val previewTimeline: PreviewTimelineUseCase,
-    private val updateTrim: UpdateTrimUseCase,
-    private val setTrimMode: SetTrimModeUseCase,
-    private val trimInteraction: TrimInteractionUseCase,
     private val trackDrag: TrackDragUseCase,
     private val undoRedoManager: UndoRedoManager<com.example.clipstack.domain.editor.TrimSnapshot>,
 ) : ViewModel() {
@@ -66,8 +54,8 @@ class EditorViewModel(
             is EditorIntent.UpdateAspectRatio -> handleUpdateAspectRatio(intent.width, intent.height)
             EditorIntent.RefreshTrimState     -> handleRefreshTrimState()
 
-            is EditorIntent.ScrubStart   -> handleScrubStart(intent.fraction)
-            is EditorIntent.ScrubUpdate  -> handleScrubUpdate(intent.fraction)
+            is EditorIntent.ScrubStart   -> handleScrubStart(intent.fraction, intent.isRelative)
+            is EditorIntent.ScrubUpdate  -> handleScrubUpdate(intent.fraction, intent.isRelative)
             EditorIntent.ScrubEnd        -> handleScrubEnd()
 
             is EditorIntent.TrackDragStart  -> handleTrackDragStart(intent.track, intent.touchFraction, intent.thresholdFraction)
@@ -88,13 +76,17 @@ class EditorViewModel(
         val observer: PlaybackObserver = playbackStateSource.observer ?: return
         viewModelScope.launch {
             observer.playbackState.collectLatest { playback ->
-                if (!_uiState.value.isSeeking) {
+                if (!_uiState.value.isSeeking && !_uiState.value.isDragging) {
                     reduce {
+                        val tStart = playback.mainTrimStart * playback.durationMs
+                        val tEnd = playback.mainTrimEnd * playback.durationMs
+                        val tDur = (tEnd - tStart).coerceAtLeast(1f)
+                        
                         copy(
                             durationMs = playback.durationMs,
                             currentTimeMs = playback.currentTimeMs,
                             progress = if (playback.durationMs > 0) {
-                                playback.currentTimeMs.toFloat() / playback.durationMs.toFloat()
+                                (playback.currentTimeMs - tStart).coerceIn(0f, tDur) / tDur
                             } else {
                                 0f
                             },
@@ -149,63 +141,85 @@ class EditorViewModel(
     // ── Intent handlers ──────────────────────────────────────────────
 
     private fun handleTogglePlayPause() {
-        val state = _uiState.value
-        val newPlaying = togglePlayPause(state.isPlaying)
-        reduce { copy(isPlaying = newPlaying) }
+        if (playbackController.isPlaying()) {
+            playbackController.pause()
+        } else {
+            playbackController.play()
+        }
     }
 
     private fun handleSkipBack() {
-        val s = _uiState.value
-        seekPlayback.skipBack(s.currentTimeMs, s.isPlaying)
+        val current = playbackController.getCurrentPositionMs()
+        playbackController.seekTo((current - 5000L).coerceAtLeast(0L))
     }
 
     private fun handleSkipForward() {
-        val s = _uiState.value
-        seekPlayback.skipForward(s.currentTimeMs, s.durationMs, s.isPlaying)
+        val current = playbackController.getCurrentPositionMs()
+        val duration = playbackController.getDurationMs()
+        playbackController.seekTo((current + 5000L).coerceAtMost(duration))
     }
 
-    private fun handleScrubStart(fraction: Float) {
+    private fun handleScrubStart(fraction: Float, isRelative: Boolean) {
+        playbackController.scrubStart()
         val s = _uiState.value
-        val result = previewTimeline.scrubStart(fraction, s.durationMs, s.isPlaying)
+        val pos = if (isRelative) {
+            (s.trimStartMs + fraction.coerceIn(0f, 1f) * s.trimDurationMs).toLong()
+        } else {
+            (fraction.coerceIn(0f, 1f) * s.durationMs).toLong()
+        }
+        
+        playbackController.scrubMove(pos)
         reduce {
             copy(
                 isPlaying = false,
                 isSeeking = true,
-                progress = result.progress,
-                currentTimeMs = result.positionMs,
+                progress = if (isRelative) fraction.coerceIn(0f, 1f) else {
+                    if (s.trimDurationMs > 0) (pos - s.trimStartMs).toFloat() / s.trimDurationMs else 0f
+                },
+                currentTimeMs = pos,
             )
         }
     }
 
-    private fun handleScrubUpdate(fraction: Float) {
-        val result = previewTimeline.scrubUpdate(fraction, _uiState.value.durationMs)
-        reduce { copy(progress = result.progress, currentTimeMs = result.positionMs) }
+    private fun handleScrubUpdate(fraction: Float, isRelative: Boolean) {
+        val s = _uiState.value
+        val pos = if (isRelative) {
+            (s.trimStartMs + fraction.coerceIn(0f, 1f) * s.trimDurationMs).toLong()
+        } else {
+            (fraction.coerceIn(0f, 1f) * s.durationMs).toLong()
+        }
+
+        playbackController.scrubMove(pos)
+        reduce { 
+            copy(
+                progress = if (isRelative) fraction.coerceIn(0f, 1f) else {
+                    if (s.trimDurationMs > 0) (pos - s.trimStartMs).toFloat() / s.trimDurationMs else 0f
+                }, 
+                currentTimeMs = pos
+            ) 
+        }
     }
 
     private fun handleScrubEnd() {
-        val resumed = previewTimeline.scrubEnd(_uiState.value.currentTimeMs)
-        reduce { copy(isPlaying = resumed, isSeeking = false) }
+        playbackController.scrubEnd(uiState.value.currentTimeMs)
+        reduce { copy(isSeeking = false, isPlaying = playbackController.isPlaying()) }
     }
 
     private fun handleUndo() {
         val snap = undoRedoManager.undo(_uiState.value.toTrimSnapshot()) ?: return
-        val result = updateTrim.applyMainTrim(snap.mainStart, snap.mainEnd, _uiState.value.durationMs, true)
-        reduce {
-            copy(
-                mainStart = snap.mainStart, mainEnd = snap.mainEnd,
-                gameStart = snap.gameStart, gameEnd = snap.gameEnd,
-                subStart = snap.subStart, subEnd = snap.subEnd,
-                canUndo = undoRedoManager.canUndo,
-                canRedo = undoRedoManager.canRedo,
-                progress = result.progress,
-                currentTimeMs = result.positionMs,
-            )
-        }
+        applySnapshot(snap)
     }
 
     private fun handleRedo() {
         val snap = undoRedoManager.redo(_uiState.value.toTrimSnapshot()) ?: return
-        val result = updateTrim.applyMainTrim(snap.mainStart, snap.mainEnd, _uiState.value.durationMs, true)
+        applySnapshot(snap)
+    }
+    
+    private fun applySnapshot(snap: com.example.clipstack.domain.editor.TrimSnapshot) {
+        playbackController.setMainTrimFraction(snap.mainStart, snap.mainEnd)
+        playbackController.applyTrimPreview()
+        val duration = playbackController.getDurationMs()
+        val pos = (snap.mainStart * duration).toLong()
         reduce {
             copy(
                 mainStart = snap.mainStart, mainEnd = snap.mainEnd,
@@ -213,8 +227,8 @@ class EditorViewModel(
                 subStart = snap.subStart, subEnd = snap.subEnd,
                 canUndo = undoRedoManager.canUndo,
                 canRedo = undoRedoManager.canRedo,
-                progress = result.progress,
-                currentTimeMs = result.positionMs,
+                progress = if (duration > 0) pos.toFloat() / duration else 0f,
+                currentTimeMs = pos,
             )
         }
     }
@@ -238,27 +252,15 @@ class EditorViewModel(
         if (width > 0 && height > 0) {
             playbackController.setOutputAspectRatio(width, height)
             reduce { copy(aspectRatio = width / height) }
-            // Force an immediate sync to refresh the frame
             playbackController.syncPlaybackWithAudio()
-        } else {
-            // Refresh from engine
-            val (w, h) = playbackController.getOutputAspectRatio()
-            if (w > 0 && h > 0) {
-                reduce { copy(aspectRatio = w / h) }
-                playbackController.syncPlaybackWithAudio()
-            }
         }
     }
-
-    // ── Track drag ───────────────────────────────────────────────────
 
     private fun handleTrackDragStart(track: TrackType, touchFraction: Float, thresholdFraction: Float) {
         val s = _uiState.value
         val (start, end) = trackFractions(s, track)
-
         val mode = trackDrag.determineDragMode(touchFraction, start, end, thresholdFraction) ?: return
 
-        // Save pre-drag snapshot for undo BEFORE any updates modify fractions
         saveSnapshot()
         dragTouchOffset = touchFraction - start
         reduce { copy(isDragging = true, activeDragTrack = track, activeDragMode = mode) }
@@ -291,7 +293,6 @@ class EditorViewModel(
 
     private fun handleSubtitleTransform(deltaX: Float, deltaY: Float, scaleFactor: Float) {
         playbackController.updateSubtitleTransform(deltaX, deltaY, scaleFactor)
-        // Refresh position for the UI overlay
         val pos = playbackController.getActiveSubtitlePos()
         val size = playbackController.getActiveSubtitleSize()
         reduce { 
@@ -308,12 +309,15 @@ class EditorViewModel(
 
     private fun handleApplyTrim() {
         val state = _uiState.value
-        val result = trimInteraction.apply(state.mainStart, state.mainEnd, state.durationMs)
+        playbackController.setMainTrimFraction(state.mainStart, state.mainEnd)
+        playbackController.applyTrimPreview()
+        
+        val pos = (state.mainStart * state.durationMs).toLong()
         reduce {
             copy(
                 isTrimMode = false,
-                progress = result.progress,
-                currentTimeMs = result.positionMs,
+                progress = if (state.durationMs > 0) pos.toFloat() / state.durationMs else 0f,
+                currentTimeMs = pos,
                 isDragging = false,
                 activeDragTrack = null,
                 activeDragMode = null,
@@ -323,32 +327,30 @@ class EditorViewModel(
     }
 
     private fun handleUpdateTrimPreview(start: Float, end: Float, anchorToStart: Boolean) {
-        val result = previewTimeline.previewTrim(start, end, _uiState.value.durationMs, anchorToStart)
+        playbackController.updateTrimPreview(start, end, anchorToStart)
+        val duration = playbackController.getDurationMs()
+        val anchorFrac = if (anchorToStart) start else end
+        val pos = (anchorFrac * duration).toLong()
         reduce {
             copy(
-                mainStart = result.start,
-                mainEnd = result.end,
-                currentTimeMs = result.positionMs,
-                progress = result.progress,
+                mainStart = start,
+                mainEnd = end,
+                currentTimeMs = pos,
+                progress = if (duration > 0) pos.toFloat() / duration else 0f,
             )
         }
     }
 
     private fun handleSetTrimMode(enabled: Boolean) {
         if (enabled) {
-            setTrimMode.enter()
+            playbackController.enterTrimMode()
             reduce { copy(isTrimMode = true) }
         } else {
-            val (mainStart, mainEnd) = trimInteraction.cancel()
-            val pos = playbackController.getCurrentPositionMs()
-            val dur = playbackController.getDurationMs()
+            playbackController.exitTrimMode()
+            handleRefreshTrimState()
             reduce {
                 copy(
                     isTrimMode = false,
-                    mainStart = mainStart,
-                    mainEnd = mainEnd,
-                    currentTimeMs = pos,
-                    progress = if (dur > 0) pos.toFloat() / dur.toFloat() else 0f,
                     isDragging = false,
                     activeDragTrack = null,
                     activeDragMode = null,
@@ -407,12 +409,6 @@ class EditorViewModel(
                     return EditorViewModel(
                         playbackController = controller,
                         playbackStateSource = PlaybackStateSource(controller),
-                        togglePlayPause = TogglePlayPauseUseCase(controller),
-                        seekPlayback = SeekPlaybackUseCase(controller),
-                        previewTimeline = PreviewTimelineUseCase(controller),
-                        updateTrim = UpdateTrimUseCase(controller),
-                        setTrimMode = SetTrimModeUseCase(controller),
-                        trimInteraction = TrimInteractionUseCase(controller, UpdateTrimUseCase(controller)),
                         trackDrag = TrackDragUseCase(),
                         undoRedoManager = UndoRedoManager(),
                     ) as T

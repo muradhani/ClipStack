@@ -14,10 +14,7 @@
             <option value="$PROJECT_DIR$/core-export" />
             <option value="$PROJECT_DIR$/core-media" />
             <option value="$PROJECT_DIR$/core-opengl" />
-            <option value="$PROJECT_DIR$/core-player" />
             <option value="$PROJECT_DIR$/core-renderer" />
-            <option value="$PROJECT_DIR$/core-subtitle" />
-            <option value="$PROJECT_DIR$/core-timeline" />
             <option value="$PROJECT_DIR$/data" />
             <option value="$PROJECT_DIR$/domain" />
             <option value="$PROJECT_DIR$/feature-editor" />

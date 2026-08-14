@@ -12,8 +12,8 @@ sealed interface EditorIntent {
     data object SkipForward : EditorIntent
 
     // Progress-bar scrubbing
-    data class ScrubStart(val fraction: Float) : EditorIntent
-    data class ScrubUpdate(val fraction: Float) : EditorIntent
+    data class ScrubStart(val fraction: Float, val isRelative: Boolean = true) : EditorIntent
+    data class ScrubUpdate(val fraction: Float, val isRelative: Boolean = true) : EditorIntent
     data object ScrubEnd : EditorIntent
 
     // Undo / redo

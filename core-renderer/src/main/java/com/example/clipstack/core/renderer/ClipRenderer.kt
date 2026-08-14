@@ -43,13 +43,9 @@ class ClipRenderer(
     private var rotation = 0
 
     private var lastPresentedPreviewRequestVersion = Long.MIN_VALUE
-    private var lastPresentedFrame: PresentedFrame? = null
     private var activePausedTargetUs = Long.MIN_VALUE
     private var activePreviewTargetUs = Long.MIN_VALUE
     private var activePreviewVersion = Long.MIN_VALUE
-
-    /** Set by the engine to provide real-time playback position for frame pacing. */
-    var playbackClockUs: (() -> Long)? = null
 
     fun prepare(isMasterAudio: Boolean = false) {
         textureId = TextureUtils.createExternalTexture()
@@ -116,135 +112,52 @@ class ClipRenderer(
         surfaceLatch.onFrameAvailable(st?.timestamp ?: Long.MIN_VALUE)
     }
 
-    fun startPlayback(targetTimeUs: Long) {
-        activePausedTargetUs = Long.MIN_VALUE
-        player?.let { p ->
-            if (kotlin.math.abs(p.currentPosition * 1000 - targetTimeUs) > 100_000L) {
-                p.seekTo(targetTimeUs / 1000)
-            }
-            p.playWhenReady = true
-        }
-    }
-
     suspend fun flushAndStartPlayback(targetTimeUs: Long) {
         activePausedTargetUs = Long.MIN_VALUE
+        activePreviewTargetUs = Long.MIN_VALUE
         runOnPlayerThreadSuspend {
             player?.seekTo(targetTimeUs / 1000)
             player?.playWhenReady = true
         }
     }
 
-    internal fun render(modelMatrix: FloatArray): PresentedFrame? {
-        val playerRef = player
-        if (playerRef != null) {
-            lastPositionMs = playerRef.currentPosition
-            lastDurationMs = playerRef.duration
+    internal fun render(modelMatrix: FloatArray, intent: RenderIntent) {
+        val playerRef = player ?: return
+        lastPositionMs = playerRef.currentPosition
+        lastDurationMs = playerRef.duration
+
+        when (intent) {
+            RenderIntent.PlayForward -> {
+                activePausedTargetUs = Long.MIN_VALUE
+                activePreviewTargetUs = Long.MIN_VALUE
+            }
+            is RenderIntent.ShowFrame -> {
+                if (activePausedTargetUs != intent.positionUs) {
+                    activePausedTargetUs = intent.positionUs
+                    playerRef.pause()
+                    playerRef.seekTo(intent.positionUs / 1000)
+                }
+            }
+            is RenderIntent.ShowPreview -> {
+                activePausedTargetUs = Long.MIN_VALUE
+                if (activePreviewTargetUs != intent.positionUs || activePreviewVersion != intent.requestVersion) {
+                    activePreviewTargetUs = intent.positionUs
+                    activePreviewVersion = intent.requestVersion
+                    playerRef.pause()
+                    playerRef.seekTo(intent.positionUs / 1000)
+                }
+            }
         }
 
-        // Grab the latest decoded frame (non-blocking)
-        val presentedFrame = surfaceTexture?.let { texture ->
+        surfaceTexture?.let { texture: SurfaceTexture ->
             surfaceLatch.latch(
                 surfaceTexture = AndroidSurfaceTextureAdapter(texture),
                 allowRecoveryWithoutCallback = true,
                 transformMatrix = stMatrix,
             )
         }
-        if (presentedFrame != null) {
-            lastPresentedFrame = presentedFrame.copy(ptsUs = lastPositionMs * 1000)
-        }
-        if (surfaceLatch.hasPresentedFrame()) {
-            lastPresentedPreviewRequestVersion = Long.MIN_VALUE
-        }
 
         oesRenderer.draw(textureId, stMatrix, modelMatrix, videoColorInfo)
-        return lastPresentedFrame
-    }
-
-    internal fun renderPausedFrame(
-        modelMatrix: FloatArray,
-        targetTimeUs: Long,
-    ): PresentedFrame? {
-        val playerRef = player
-        if (playerRef != null) {
-            lastPositionMs = playerRef.currentPosition
-            lastDurationMs = playerRef.duration
-        }
-        if (activePausedTargetUs != targetTimeUs) {
-            activePausedTargetUs = targetTimeUs
-            playerRef?.pause()
-            playerRef?.seekTo(targetTimeUs / 1000)
-        }
-
-        val presentedFrame = surfaceTexture?.let { texture ->
-            surfaceLatch.latch(
-                surfaceTexture = AndroidSurfaceTextureAdapter(texture),
-                allowRecoveryWithoutCallback = true,
-                transformMatrix = stMatrix,
-            )
-        }
-        if (presentedFrame != null) {
-            lastPresentedFrame = presentedFrame.copy(ptsUs = lastPositionMs * 1000)
-        }
-        if (surfaceLatch.hasPresentedFrame()) {
-            lastPresentedPreviewRequestVersion = Long.MIN_VALUE
-        }
-
-        oesRenderer.draw(textureId, stMatrix, modelMatrix, videoColorInfo)
-        return lastPresentedFrame
-    }
-
-    internal fun renderPreview(
-        modelMatrix: FloatArray,
-        targetTimeUs: Long,
-        requestVersion: Long,
-    ): PresentedFrame? {
-        val playerRef = player
-        if (playerRef != null) {
-            lastPositionMs = playerRef.currentPosition
-            lastDurationMs = playerRef.duration
-        }
-        activePausedTargetUs = Long.MIN_VALUE
-
-        // Only start a new decode session if target or version changed.
-        if (activePreviewTargetUs != targetTimeUs || activePreviewVersion != requestVersion) {
-            activePreviewTargetUs = targetTimeUs
-            activePreviewVersion = requestVersion
-            playerRef?.pause()
-            playerRef?.seekTo(targetTimeUs / 1000)
-        }
-
-        val presentedFrame = surfaceTexture?.let { texture ->
-            surfaceLatch.latch(
-                surfaceTexture = AndroidSurfaceTextureAdapter(texture),
-                previewRequestVersion = requestVersion,
-                allowRecoveryWithoutCallback = true,
-                transformMatrix = stMatrix,
-            )
-        }
-
-        oesRenderer.draw(textureId, stMatrix, modelMatrix, videoColorInfo)
-        
-        // With ExoPlayer, we don't have a direct "last completed version" from decoder.
-        // We can assume if the latch returned a frame with the correct version, it's the one.
-        // SurfaceLatch.latch might need refinement for ExoPlayer, but for now we simplify.
-        
-        if (presentedFrame != null) {
-            lastPresentedFrame = presentedFrame.copy(
-                ptsUs = lastPositionMs * 1000,
-                previewRequestVersion = requestVersion,
-            )
-            lastPresentedPreviewRequestVersion = requestVersion
-        }
-        
-        return lastPresentedFrame
-    }
-
-    private fun applyOutputDimensions(ow: Int, oh: Int) {
-        if (rotation == 90 || rotation == 270) {
-            videoWidth = oh; videoHeight = ow
-        } else {
-            videoWidth = ow; videoHeight = oh
-        }
     }
 
     suspend fun seekTo(positionUs: Long) {
@@ -255,7 +168,6 @@ class ClipRenderer(
         activePausedTargetUs = Long.MIN_VALUE
         activePreviewTargetUs = Long.MIN_VALUE
         activePreviewVersion = Long.MIN_VALUE
-        lastPresentedFrame = null
         surfaceLatch.clear()
     }
 
