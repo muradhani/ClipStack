@@ -100,6 +100,16 @@ class VideoDecoder(
         startDecodeLoop()
     }
 
+    private fun initializeDecoderSession(sessionId: Long, timeUs: Long) {
+        activeGeneration += 1L
+        activeSessionId = sessionId
+        lastRequestedTargetUs = timeUs
+        targetTimeUs = timeUs
+        lastCompletedPreviewRequestVersion = -1L
+        lastCompletedPreviewPtsUs = Long.MIN_VALUE
+        lastRenderedPlaybackPtsUs = Long.MIN_VALUE
+    }
+
     /**
      * Sets the target playback time. The decode thread will continuously decode
      * frames until caught up to this target.
@@ -123,13 +133,7 @@ class VideoDecoder(
         ) {
             return
         }
-        activeGeneration += 1L
-        activeSessionId = sessionId
-        lastRequestedTargetUs = timeUs
-        targetTimeUs = timeUs
-        lastCompletedPreviewRequestVersion = -1L
-        lastCompletedPreviewPtsUs = Long.MIN_VALUE
-        lastRenderedPlaybackPtsUs = Long.MIN_VALUE
+        initializeDecoderSession(sessionId, timeUs)
         decoderRequest = if (timeUs >= 0) {
             DecoderRequest.PlaybackSession(sessionId, timeUs, activeGeneration)
         } else {
@@ -146,13 +150,7 @@ class VideoDecoder(
         ) {
             return
         }
-        activeGeneration += 1L
-        activeSessionId = sessionId
-        lastRequestedTargetUs = timeUs
-        targetTimeUs = timeUs
-        lastCompletedPreviewRequestVersion = -1L
-        lastCompletedPreviewPtsUs = Long.MIN_VALUE
-        lastRenderedPlaybackPtsUs = Long.MIN_VALUE
+        initializeDecoderSession(sessionId, timeUs)
         decoderRequest = DecoderRequest.HoldFrameSession(sessionId, timeUs, activeGeneration)
         signalDecoder()
     }

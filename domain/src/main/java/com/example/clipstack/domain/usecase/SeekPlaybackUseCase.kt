@@ -10,9 +10,13 @@ import com.example.clipstack.domain.editor.PlaybackController
  */
 class SeekPlaybackUseCase(private val controller: PlaybackController) {
 
+    private fun seekWithPlayState(positionMs: Long, isPlaying: Boolean) {
+        if (isPlaying) controller.playFrom(positionMs) else controller.seekTo(positionMs)
+    }
+
     fun skipBack(currentTimeMs: Long, isPlaying: Boolean, stepMs: Long = 5_000L) {
         val newPos = (currentTimeMs - stepMs).coerceAtLeast(0L)
-        if (isPlaying) controller.playFrom(newPos) else controller.seekTo(newPos)
+        seekWithPlayState(newPos, isPlaying)
     }
 
     fun skipForward(
@@ -22,7 +26,7 @@ class SeekPlaybackUseCase(private val controller: PlaybackController) {
         stepMs: Long = 5_000L,
     ) {
         val newPos = (currentTimeMs + stepMs).coerceAtMost(durationMs)
-        if (isPlaying) controller.playFrom(newPos) else controller.seekTo(newPos)
+        seekWithPlayState(newPos, isPlaying)
     }
 
     fun seekTo(positionMs: Long) {
