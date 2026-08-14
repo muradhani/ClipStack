@@ -62,6 +62,21 @@ internal class PlaybackManager(
 
     // ─── Playback Control ──────────────────────────────────────────
 
+    private fun seekAndShowPreview(
+        positionMs: Long,
+        anchorToStart: Boolean = true,
+    ) {
+        clock.seekTo(positionMs, isPlaying = false)
+        previewVersion++
+        _renderIntent.value = RenderIntent.ShowPreview(
+            positionUs = positionMs * 1000L,
+            requestVersion = previewVersion,
+            anchorToStart = anchorToStart,
+        )
+        publishState()
+        requestGlRender()
+    }
+
     fun play(audioPlayer: MediaPlayer?, bgPlayer: MediaPlayer?) {
         val pos = resolvePlayPosition()
         clock.reset(pos)
@@ -134,18 +149,9 @@ internal class PlaybackManager(
 
     fun seekPreviewTo(positionMs: Long, audioPlayer: MediaPlayer?, bgPlayer: MediaPlayer?) {
         audio.pause(audioPlayer, bgPlayer)
-        clock.seekTo(positionMs, isPlaying = false)
         audioSynced = false
         phase = Phase.Scrubbing(resumeOnEnd = false)
-        previewVersion++
-        trimAnchorToStart = trimAnchorToStart // keep current
-        _renderIntent.value = RenderIntent.ShowPreview(
-            positionUs = positionMs * 1000L,
-            requestVersion = previewVersion,
-            anchorToStart = trimAnchorToStart,
-        )
-        publishState()
-        requestGlRender()
+        seekAndShowPreview(positionMs, anchorToStart = trimAnchorToStart)
     }
 
     // ─── Scrub ─────────────────────────────────────────────────────
@@ -160,15 +166,7 @@ internal class PlaybackManager(
     }
 
     fun scrubMove(positionMs: Long) {
-        clock.seekTo(positionMs, isPlaying = false)
-        previewVersion++
-        _renderIntent.value = RenderIntent.ShowPreview(
-            positionUs = positionMs * 1000L,
-            requestVersion = previewVersion,
-            anchorToStart = true,
-        )
-        publishState()
-        requestGlRender()
+        seekAndShowPreview(positionMs, anchorToStart = true)
     }
 
     fun scrubEnd(positionMs: Long, audioPlayer: MediaPlayer?, bgPlayer: MediaPlayer?) {
@@ -176,13 +174,9 @@ internal class PlaybackManager(
         if (resume) {
             playFrom(positionMs, audioPlayer, bgPlayer)
         } else {
-            clock.seekTo(positionMs, isPlaying = false)
             phase = Phase.Paused(positionMs)
-            previewVersion++
-            _renderIntent.value = RenderIntent.ShowFrame(positionMs * 1000L)
+            seekAndShowPreview(positionMs, anchorToStart = true)
             audioPlayer?.seekTo(positionMs.toInt())
-            publishState()
-            requestGlRender()
         }
     }
 
@@ -209,15 +203,7 @@ internal class PlaybackManager(
         trimAnchorToStart = anchorToStart
         val anchorFrac = if (anchorToStart) s else e
         val pos = (anchorFrac * durationMs).toLong()
-        clock.seekTo(pos, isPlaying = false)
-        previewVersion++
-        _renderIntent.value = RenderIntent.ShowPreview(
-            positionUs = pos * 1000L,
-            requestVersion = previewVersion,
-            anchorToStart = anchorToStart,
-        )
-        publishState()
-        requestGlRender()
+        seekAndShowPreview(pos, anchorToStart = anchorToStart)
     }
 
     fun applyTrim(audioPlayer: MediaPlayer?) {

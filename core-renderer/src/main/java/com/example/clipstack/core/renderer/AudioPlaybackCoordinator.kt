@@ -9,6 +9,15 @@ internal class AudioPlaybackCoordinator(
 ) {
     private var audioStartRunnable: Runnable? = null
 
+    private fun seekMediaPlayer(player: MediaPlayer?, positionMs: Long, mode: Int? = null) {
+        player ?: return
+        if (mode != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            player.seekTo(positionMs, mode)
+        } else {
+            player.seekTo(positionMs.toInt())
+        }
+    }
+
     fun startPlayback(
         player: MediaPlayer?,
         backgroundPlayer: MediaPlayer?,
@@ -22,7 +31,7 @@ internal class AudioPlaybackCoordinator(
             onStarted()
             mediaPlayer.start()
             backgroundPlayer?.let { bgPlayer ->
-                bgPlayer.seekTo(positionMs.toInt())
+                seekMediaPlayer(bgPlayer, positionMs)
                 bgPlayer.start()
             }
         }
@@ -32,11 +41,7 @@ internal class AudioPlaybackCoordinator(
             audioStartRunnable?.let(handler::removeCallbacks)
             doStart()
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            mediaPlayer.seekTo(positionMs, MediaPlayer.SEEK_CLOSEST)
-        } else {
-            mediaPlayer.seekTo(positionMs.toInt())
-        }
+        seekMediaPlayer(mediaPlayer, positionMs, MediaPlayer.SEEK_CLOSEST)
 
         val fallback = Runnable { doStart() }
         audioStartRunnable = fallback
