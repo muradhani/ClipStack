@@ -1,20 +1,17 @@
 package com.example.clipstack.common.ui
 
 import android.graphics.PixelFormat
+import android.view.Choreographer
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.clipstack.core.renderer.VideoEngine
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-
 /**
  * A Compose wrapper for an OpenGL SurfaceView.
  */
@@ -52,12 +49,16 @@ fun GLView(
         }
     }
 
-    // Temporary render loop for preview testing
-    LaunchedEffect(engine) {
-        while (isActive) {
-            engine.renderFrame()
-            delay(16) // ~60 FPS
+    DisposableEffect(engine, surfaceView) {
+        val choreographer = Choreographer.getInstance()
+        val callback = object : Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNanos: Long) {
+                engine.renderFrame(frameTimeNanos)
+                choreographer.postFrameCallback(this)
+            }
         }
+        choreographer.postFrameCallback(callback)
+        onDispose { choreographer.removeFrameCallback(callback) }
     }
 
     AndroidView(

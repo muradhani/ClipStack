@@ -26,12 +26,15 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.ZipInputStream
 
 private const val TAG = "TranscriptionManager"
+
+class TranscriptionException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 data class TranscriptSegment(
     val text: String,
@@ -92,73 +95,74 @@ class TranscriptionManager(private val context: Context) {
     }
 
     suspend fun startTranscription(videoUri: Uri, language: TranscriptLanguage) = coroutineScope {
-        try {
-            if (language == TranscriptLanguage.AI_GEMINI) {
-                startGeminiTranscription(videoUri)
-                return@coroutineScope
+        if (language == TranscriptLanguage.AI_GEMINI) {
+            startGeminiTranscription(videoUri)
+            return@coroutineScope
+        }
+
+        val finalLanguage = if (language == TranscriptLanguage.AUTO) {
+            updateStatus("Detecting language...", 0.1f)
+            detectLanguage(context, videoUri) { p ->
+                updateStatus("Detecting language...", 0.1f + p * 0.4f)
             }
+        } else {
+            language
+        }
 
-            val finalLanguage = if (language == TranscriptLanguage.AUTO) {
-                updateStatus("Detecting language...", 0.1f)
-                detectLanguage(context, videoUri) { p ->
-                    updateStatus("Detecting language...", 0.1f + p * 0.4f)
-                }
-            } else {
-                language
+        updateStatus("Initializing speech model...", 0.5f)
+        val segments = mutableListOf<TranscriptSegment>()
+        val audioChannel = Channel<ByteArray>(capacity = 10)
+
+        launch(Dispatchers.IO) {
+            try {
+                streamAudioFromVideo(context, videoUri, audioChannel)
+            } finally {
+                audioChannel.close()
             }
+        }
 
-            updateStatus("Initializing speech model...", 0.5f)
-            val segments = mutableListOf<TranscriptSegment>()
-            val audioChannel = Channel<ByteArray>(capacity = 10)
+        transcribeWithVosk(
+            context = context,
+            audioChannel = audioChannel,
+            language = finalLanguage,
+            durationUs = resolveAudioDurationUs(videoUri),
+            onSegment = { seg ->
+                segments.add(seg)
+            },
+            onProgress = { p ->
+                val totalProgress = 0.5f + p * 0.5f
+                val status = if (p > 0.7f) "Analyzing speech..." else "Processing audio..."
+                updateStatus(status, totalProgress)
+            },
+            onError = { err ->
+                _state.value = TranscriptionState.Error(err)
+            }
+        )
 
-            launch(Dispatchers.IO) {
-                try {
-                    streamAudioFromVideo(context, videoUri, audioChannel)
-                } finally {
-                    audioChannel.close()
+        if (_state.value !is TranscriptionState.Error) {
+            _state.value = TranscriptionState.Success(segments)
+        }
+    }
+
+    private fun resolveAudioDurationUs(videoUri: Uri): Long {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(context, videoUri, null)
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                if (format.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) {
+                    return format.getLong(MediaFormat.KEY_DURATION)
                 }
             }
-
-            // Get video duration for progress tracking
-            val durationUs = try {
-                val ex = MediaExtractor()
-                ex.setDataSource(context, videoUri, null)
-                var dur = -1L
-                for (i in 0 until ex.trackCount) {
-                    val fmt = ex.getTrackFormat(i)
-                    if (fmt.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) {
-                        dur = fmt.getLong(MediaFormat.KEY_DURATION)
-                        break
-                    }
-                }
-                ex.release()
-                dur
-            } catch (_: Exception) { -1L }
-
-            transcribeWithVosk(
-                context = context,
-                audioChannel = audioChannel,
-                language = finalLanguage,
-                durationUs = durationUs,
-                onSegment = { seg ->
-                    segments.add(seg)
-                },
-                onProgress = { p ->
-                    val totalProgress = 0.5f + p * 0.5f
-                    val status = if (p > 0.7f) "Analyzing speech..." else "Processing audio..."
-                    updateStatus(status, totalProgress)
-                },
-                onError = { err ->
-                    _state.value = TranscriptionState.Error(err)
-                }
-            )
-
-            if (_state.value !is TranscriptionState.Error) {
-                _state.value = TranscriptionState.Success(segments)
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Transcription failed", e)
-            _state.value = TranscriptionState.Error("An unexpected error occurred: ${e.message}")
+            -1L
+        } catch (error: IllegalArgumentException) {
+            Log.w(TAG, "Could not resolve audio duration", error)
+            -1L
+        } catch (error: IllegalStateException) {
+            Log.w(TAG, "Could not resolve audio duration", error)
+            -1L
+        } finally {
+            extractor.release()
         }
     }
 
@@ -308,11 +312,14 @@ class TranscriptionManager(private val context: Context) {
                 totalBytesSent += writeBuf.position()
             }
             Log.d(TAG, "Audio extraction complete. Sent $totalBytesSent bytes (~${totalBytesSent / 32000}s at 16kHz)")
-        } catch (e: Exception) {
-            Log.e(TAG, "Audio extraction failed", e)
+        } catch (error: IllegalArgumentException) {
+            Log.e(TAG, "Audio extraction failed", error)
+        } catch (error: IllegalStateException) {
+            Log.e(TAG, "Audio extraction failed", error)
         } finally {
-            try { codec?.stop(); codec?.release() } catch (_: Exception) {}
-            try { extractor?.release() } catch (_: Exception) {}
+            codec?.runCatching { stop() }
+            codec?.release()
+            extractor?.release()
         }
     }
 
@@ -321,24 +328,7 @@ class TranscriptionManager(private val context: Context) {
             Log.d(TAG, "Starting Gemini transcription for $videoUri")
             updateStatus("Preparing extraction...", 0.05f)
 
-            // Get video duration for progress tracking
-            val durationUs = try {
-                val ex = MediaExtractor()
-                ex.setDataSource(context, videoUri, null)
-                var dur = -1L
-                for (i in 0 until ex.trackCount) {
-                    val fmt = ex.getTrackFormat(i)
-                    if (fmt.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) {
-                        dur = fmt.getLong(MediaFormat.KEY_DURATION)
-                        break
-                    }
-                }
-                ex.release()
-                dur
-            } catch (e: Exception) {
-                Log.w(TAG, "Could not get duration", e)
-                -1L
-            }
+            val durationUs = resolveAudioDurationUs(videoUri)
 
             Log.d(TAG, "Video duration: ${durationUs / 1_000_000f}s")
             updateStatus("Extracting audio...", 0.1f)
@@ -349,8 +339,6 @@ class TranscriptionManager(private val context: Context) {
             val extractionJob = launch(Dispatchers.IO) {
                 try {
                     streamAudioFromVideo(context, videoUri, audioChannel)
-                } catch (e: Exception) {
-                    Log.e(TAG, "Extraction job failed", e)
                 } finally {
                     audioChannel.close()
                     Log.d(TAG, "Audio channel closed")
@@ -391,9 +379,9 @@ class TranscriptionManager(private val context: Context) {
 
             Log.d(TAG, "Transcription finished: ${segments.size} segments")
             _state.value = TranscriptionState.Success(segments)
-        } catch (e: Exception) {
-            Log.e(TAG, "Gemini transcription failed", e)
-            _state.value = TranscriptionState.Error("Gemini failed: ${e.localizedMessage}")
+        } catch (error: GeminiTranscriptionException) {
+            Log.e(TAG, "Gemini transcription failed", error)
+            _state.value = TranscriptionState.Error(error.message ?: "Gemini transcription failed.")
         }
     }
 
@@ -441,8 +429,12 @@ class TranscriptionManager(private val context: Context) {
                     bestWordCount = wordCount
                     bestLang = finalLang
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Detection failed for ${detLang.label}", e)
+            } catch (error: IOException) {
+                Log.w(TAG, "Detection failed for ${detLang.label}", error)
+            } catch (error: IllegalArgumentException) {
+                Log.w(TAG, "Detection failed for ${detLang.label}", error)
+            } catch (error: IllegalStateException) {
+                Log.w(TAG, "Detection failed for ${detLang.label}", error)
             }
         }
         bestLang
@@ -500,8 +492,16 @@ class TranscriptionManager(private val context: Context) {
             zipFile.delete()
             onProgress(0.7f)
             modelDir
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to download Vosk model", e)
+        } catch (error: IOException) {
+            Log.e(TAG, "Failed to download Vosk model", error)
+            if (modelDir.exists()) modelDir.deleteRecursively()
+            null
+        } catch (error: IllegalArgumentException) {
+            Log.e(TAG, "Failed to download Vosk model", error)
+            if (modelDir.exists()) modelDir.deleteRecursively()
+            null
+        } catch (error: IllegalStateException) {
+            Log.e(TAG, "Failed to download Vosk model", error)
             if (modelDir.exists()) modelDir.deleteRecursively()
             null
         }
@@ -542,9 +542,15 @@ class TranscriptionManager(private val context: Context) {
             parseVoskResult(recognizer.finalResult, onSegment)
             recognizer.close()
             model.close()
-        } catch (e: Exception) {
-            Log.e(TAG, "Vosk transcription failed", e)
-            onError("Transcription failed: ${e.message}")
+        } catch (error: IOException) {
+            Log.e(TAG, "Vosk transcription failed", error)
+            onError("Transcription failed: ${error.message}")
+        } catch (error: IllegalArgumentException) {
+            Log.e(TAG, "Vosk transcription failed", error)
+            onError("Transcription failed: ${error.message}")
+        } catch (error: IllegalStateException) {
+            Log.e(TAG, "Vosk transcription failed", error)
+            onError("Transcription failed: ${error.message}")
         }
     }
 
@@ -580,8 +586,8 @@ class TranscriptionManager(private val context: Context) {
                 val estimatedDuration = (text.split(" ").size * 150L).coerceAtLeast(1000L)
                 onSegment(TranscriptSegment(text, 0, estimatedDuration))
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to parse Vosk result", e)
+        } catch (error: org.json.JSONException) {
+            Log.w(TAG, "Failed to parse Vosk result", error)
         }
     }
 }

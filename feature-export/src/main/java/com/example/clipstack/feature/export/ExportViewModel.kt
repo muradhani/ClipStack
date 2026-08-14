@@ -12,8 +12,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.clipstack.core.export.ExportTask
-import com.example.clipstack.core.renderer.CompositionEngine
-import com.example.clipstack.core.renderer.VideoEngine
+import com.example.clipstack.core.renderer.EditorEngine
 import com.example.clipstack.data.SettingsRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,7 +24,7 @@ import java.io.File
 
 class ExportViewModel(
     private val application: Application,
-    private val videoEngine: VideoEngine,
+    private val videoEngine: EditorEngine,
     private val settingsRepository: SettingsRepository
 ) : AndroidViewModel(application) {
 
@@ -44,20 +43,14 @@ class ExportViewModel(
     fun startExport(resolution: String, fps: Int, quality: String) {
         if (_state.value is ExportState.Exporting) return
 
-        val engine = videoEngine as? CompositionEngine
-        if (engine == null) {
-            _state.value = ExportState.Error("Rendering engine unavailable")
-            return
-        }
-
-        val mainUri = engine.getMainVideoUri()
+        val mainUri = videoEngine.getMainVideoUri()
         if (mainUri == null) {
             _state.value = ExportState.Error("No video loaded")
             return
         }
 
         val (width, height) = run {
-            val (aw, ah) = engine.getOutputAspectRatio()
+            val (aw, ah) = videoEngine.getOutputAspectRatio()
             val ratio = aw / ah
             val longestEdge = if (resolution == "720p") 1280 else 1920
             if (ratio <= 1f) {
@@ -75,8 +68,8 @@ class ExportViewModel(
 
         val bitRate = calculateBitrate(quality, resolution, fps)
 
-        val timeline = engine.getTimeline()
-        val (trimStart, trimEnd) = engine.getMainTrimRange()
+        val timeline = videoEngine.getTimeline()
+        val (trimStart, trimEnd) = videoEngine.getMainTrimRange()
 
         val outputDir = File(application.cacheDir, EXPORT_CACHE_DIR).apply { mkdirs() }
         val outputFile = File(outputDir, "ClipStack_${System.currentTimeMillis()}.mp4")

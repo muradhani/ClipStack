@@ -38,6 +38,9 @@ data class EditorUiState(
     val activeSubtitleSize: androidx.compose.ui.geometry.Size? = null,
     // Trim Mode
     val isTrimMode: Boolean = false,
+    val trimActiveHandleLabel: String? = null,
+    val isTrimLooping: Boolean = false,
+    val diagnosticsSummary: String? = null,
 ) {
     val trimStartMs: Long get() = (mainStart * durationMs).toLong()
     val trimEndMs: Long get() = (mainEnd * durationMs).toLong()

@@ -5,9 +5,17 @@ import android.graphics.SurfaceTexture
 import android.media.MediaFormat
 import android.opengl.GLES30
 import android.view.Surface
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import com.example.clipstack.core.media.VideoColorInfo
 import com.example.clipstack.core.media.VideoExtractor
 import com.example.clipstack.core.opengl.TextureUtils
 import com.example.clipstack.domain.VideoClip
+import android.os.Handler
+import android.os.Looper
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
 /**
  * Orchestrates decoding and rendering of a single video clip.
@@ -17,12 +25,16 @@ class ClipRenderer(
     private val context: Context,
     val clip: VideoClip
 ) : SurfaceTexture.OnFrameAvailableListener {
-
     private var surfaceTexture: SurfaceTexture? = null
-    private var decoder: VideoDecoder? = null
+    private var player: ExoPlayer? = null
+    private var playerLooper: Looper? = null
+    private var lastDurationMs: Long = 0L
+    @Volatile private var lastPositionMs: Long = 0L
     private val oesRenderer = OesRenderer()
+    private val surfaceLatch = VideoSurfaceLatch()
     private var textureId: Int = 0
     private val stMatrix = FloatArray(16).apply { android.opengl.Matrix.setIdentityM(this, 0) }
+    private var videoColorInfo: VideoColorInfo = VideoColorInfo(null, null, null)
 
     var videoWidth = 0
         private set
@@ -30,93 +42,157 @@ class ClipRenderer(
         private set
     private var rotation = 0
 
-    @Volatile
-    private var frameAvailable = false
+    private var lastPresentedPreviewRequestVersion = Long.MIN_VALUE
+    private var activePausedTargetUs = Long.MIN_VALUE
+    private var activePreviewTargetUs = Long.MIN_VALUE
+    private var activePreviewVersion = Long.MIN_VALUE
 
-    fun prepare() {
+    fun prepare(isMasterAudio: Boolean = false) {
         textureId = TextureUtils.createExternalTexture()
         surfaceTexture = SurfaceTexture(textureId)
         surfaceTexture?.setOnFrameAvailableListener(this)
 
         val extractor = VideoExtractor(context, clip.uri)
+        videoColorInfo = extractor.videoColorInfo()
 
         // Read video dimensions and rotation
         val format = extractor.videoFormat
         val w = format?.getInteger(MediaFormat.KEY_WIDTH) ?: 0
         val h = format?.getInteger(MediaFormat.KEY_HEIGHT) ?: 0
-        rotation = try {
-            if (format?.containsKey(MediaFormat.KEY_ROTATION) == true)
-                format.getInteger(MediaFormat.KEY_ROTATION) else 0
-        } catch (_: Exception) { 0 }
+        rotation = if (format?.containsKey(MediaFormat.KEY_ROTATION) == true) {
+            format.getInteger(MediaFormat.KEY_ROTATION)
+        } else {
+            0
+        }
 
         if (rotation == 90 || rotation == 270) {
             videoWidth = h; videoHeight = w
         } else {
             videoWidth = w; videoHeight = h
         }
+        extractor.release()
 
-        decoder = VideoDecoder(extractor, Surface(surfaceTexture))
-        decoder?.start()
+        player = ExoPlayer.Builder(context).build().apply {
+            setVideoSurface(Surface(surfaceTexture))
+            setMediaItem(MediaItem.fromUri(clip.uri))
+            repeatMode = Player.REPEAT_MODE_OFF
+            playWhenReady = false
+            volume = if (isMasterAudio) 1.0f else 0.0f
+            prepare()
+        }
+        playerLooper = player?.applicationLooper
 
         oesRenderer.setup()
+    }
 
-        // Refine dimensions once decoder reports output format
-        decoder?.let { d ->
-            if (d.outputWidth > 0 && d.outputHeight > 0) {
-                applyOutputDimensions(d.outputWidth, d.outputHeight)
+    private suspend fun runOnPlayerThreadSuspend(action: () -> Unit) {
+        val looper = playerLooper ?: return
+        if (Looper.myLooper() == looper) {
+            action()
+        } else {
+            suspendCancellableCoroutine<Unit> { cont ->
+                Handler(looper).post {
+                    action()
+                    cont.resume(Unit)
+                }
             }
+        }
+    }
+
+    private fun runOnPlayerThread(action: () -> Unit) {
+        val looper = playerLooper ?: return
+        if (Looper.myLooper() == looper) {
+            action()
+        } else {
+            Handler(looper).post(action)
         }
     }
 
     override fun onFrameAvailable(st: SurfaceTexture?) {
-        frameAvailable = true
+        surfaceLatch.onFrameAvailable(st?.timestamp ?: Long.MIN_VALUE)
     }
 
-    /**
-     * Renders the latest available frame. Non-blocking on GL thread.
-     * @param targetTimeUs audio clock in µs. Passed to decoder for pacing.
-     */
-    fun render(modelMatrix: FloatArray, targetTimeUs: Long = -1L): Long {
-        // Tell the decoder what time to decode up to
-        decoder?.setTargetTime(targetTimeUs)
+    suspend fun flushAndStartPlayback(targetTimeUs: Long) {
+        activePausedTargetUs = Long.MIN_VALUE
+        activePreviewTargetUs = Long.MIN_VALUE
+        runOnPlayerThreadSuspend {
+            player?.seekTo(targetTimeUs / 1000)
+            player?.playWhenReady = true
+        }
+    }
 
-        // Refine dimensions from codec output (more reliable than extractor)
-        decoder?.let { d ->
-            if (d.outputWidth > 0 && videoWidth == 0) {
-                applyOutputDimensions(d.outputWidth, d.outputHeight)
+    internal fun render(modelMatrix: FloatArray, intent: RenderIntent) {
+        val playerRef = player ?: return
+        lastPositionMs = playerRef.currentPosition
+        lastDurationMs = playerRef.duration
+
+        when (intent) {
+            RenderIntent.PlayForward -> {
+                activePausedTargetUs = Long.MIN_VALUE
+                activePreviewTargetUs = Long.MIN_VALUE
+            }
+            is RenderIntent.ShowFrame -> {
+                if (activePausedTargetUs != intent.positionUs) {
+                    activePausedTargetUs = intent.positionUs
+                    playerRef.pause()
+                    playerRef.seekTo(intent.positionUs / 1000)
+                }
+            }
+            is RenderIntent.ShowPreview -> {
+                activePausedTargetUs = Long.MIN_VALUE
+                if (activePreviewTargetUs != intent.positionUs || activePreviewVersion != intent.requestVersion) {
+                    activePreviewTargetUs = intent.positionUs
+                    activePreviewVersion = intent.requestVersion
+                    playerRef.pause()
+                    playerRef.seekTo(intent.positionUs / 1000)
+                }
             }
         }
 
-        // Grab the latest decoded frame (non-blocking)
-        if (frameAvailable) {
-            surfaceTexture?.updateTexImage()
-            surfaceTexture?.getTransformMatrix(stMatrix)
-            frameAvailable = false
+        surfaceTexture?.let { texture: SurfaceTexture ->
+            surfaceLatch.latch(
+                surfaceTexture = AndroidSurfaceTextureAdapter(texture),
+                allowRecoveryWithoutCallback = true,
+                transformMatrix = stMatrix,
+            )
         }
 
-        oesRenderer.draw(textureId, stMatrix, modelMatrix)
-        return decoder?.lastPtsUs ?: -1L
+        oesRenderer.draw(textureId, stMatrix, modelMatrix, videoColorInfo)
     }
 
-    private fun applyOutputDimensions(ow: Int, oh: Int) {
-        if (rotation == 90 || rotation == 270) {
-            videoWidth = oh; videoHeight = ow
-        } else {
-            videoWidth = ow; videoHeight = oh
+    suspend fun seekTo(positionUs: Long) {
+        runOnPlayerThreadSuspend {
+            player?.seekTo(positionUs / 1000)
         }
+        lastPresentedPreviewRequestVersion = Long.MIN_VALUE
+        activePausedTargetUs = Long.MIN_VALUE
+        activePreviewTargetUs = Long.MIN_VALUE
+        activePreviewVersion = Long.MIN_VALUE
+        surfaceLatch.clear()
     }
 
-    fun seekTo(positionUs: Long) {
-        decoder?.seekTo(positionUs)
-    }
-
-    fun release() {
-        decoder?.release()
+    fun cleanup() {
         surfaceTexture?.release()
         oesRenderer.release()
         if (textureId != 0) {
             GLES30.glDeleteTextures(1, intArrayOf(textureId), 0)
             textureId = 0
         }
+        player?.release()
+        player = null
     }
+
+    suspend fun release() {
+        cleanup()
+    }
+
+    fun setVolume(volume: Float) {
+        runOnPlayerThread {
+            player?.volume = volume
+        }
+    }
+
+    fun getDurationMs(): Long = lastDurationMs
+    
+    fun getCurrentPositionMs(): Long = lastPositionMs
 }

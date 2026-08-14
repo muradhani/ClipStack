@@ -25,14 +25,14 @@ class UndoRedoManager<T> {
     fun undo(current: T): T? {
         if (undoStack.isEmpty()) return null
         redoStack.add(current)
-        return undoStack.removeLast()
+        return undoStack.removeAt(undoStack.lastIndex)
     }
 
     /** Re-apply a previously undone state. [current] is pushed onto the undo stack. */
     fun redo(current: T): T? {
         if (redoStack.isEmpty()) return null
         undoStack.add(current)
-        return redoStack.removeLast()
+        return redoStack.removeAt(redoStack.lastIndex)
     }
 
     fun clear() {

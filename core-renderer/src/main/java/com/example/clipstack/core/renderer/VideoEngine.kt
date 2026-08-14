@@ -26,6 +26,16 @@ interface VideoEngine : PlaybackController {
     override fun playFrom(positionMs: Long) {}
     override fun pause() {}
     override fun seekTo(positionMs: Long, videoOnly: Boolean) {}
+    override fun seekPreviewTo(positionMs: Long) {}
+
+    override fun scrubStart() {}
+    override fun scrubMove(positionMs: Long) {}
+    override fun scrubEnd(positionMs: Long) {}
+
+    override fun enterTrimMode() {}
+    override fun updateTrimPreview(start: Float, end: Float, anchorToStart: Boolean) {}
+    override fun applyTrimPreview() {}
+    override fun exitTrimMode() {}
     override fun isPlaying(): Boolean = false
     override fun getCurrentPositionMs(): Long = 0L
     override fun getDurationMs(): Long = 0L
