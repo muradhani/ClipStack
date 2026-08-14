@@ -38,6 +38,7 @@ fun LayoutSelectionScreen(
             .fillMaxSize()
             .background(colors.bg)
             .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
         BackBar(
             title = "Layout",

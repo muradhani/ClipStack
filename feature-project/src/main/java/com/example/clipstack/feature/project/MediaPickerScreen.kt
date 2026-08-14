@@ -94,6 +94,7 @@ fun MediaPickerScreen(
             .fillMaxSize()
             .background(colors.bg)
             .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
         BackBar(title = "Select Video", onBack = onBack)
 
