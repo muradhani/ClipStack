@@ -2,8 +2,6 @@ package com.example.clipstack.core.renderer
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -15,15 +13,15 @@ class VideoSurfaceLatchTest {
         val adapter = FakeSurfaceTextureAdapter(timestamp = 1_000L)
         val matrix = FloatArray(16)
 
-        val result = latch.latch(
+        val success = latch.latch(
             surfaceTexture = adapter,
             allowRecoveryWithoutCallback = true,
             transformMatrix = matrix,
         )
 
-        assertNotNull(result)
+        assertTrue(success)
         assertTrue(latch.hasPresentedFrame())
-        assertEquals(1_000L, result?.timestampNs)
+        assertEquals(1_000L, latch.lastPresentedTimestampNs)
         assertEquals(1, adapter.updateCalls)
     }
 
@@ -32,33 +30,31 @@ class VideoSurfaceLatchTest {
         val latch = VideoSurfaceLatch()
         val adapter = FakeSurfaceTextureAdapter(timestamp = 2_000L)
 
-        val result = latch.latch(
+        val success = latch.latch(
             surfaceTexture = adapter,
             allowRecoveryWithoutCallback = false,
             transformMatrix = FloatArray(16),
         )
 
-        assertNull(result)
+        assertFalse(success)
         assertFalse(latch.hasPresentedFrame())
         assertEquals(0, adapter.updateCalls)
     }
 
     @Test
-    fun `callback-driven latch presents frame and keeps preview version`() {
+    fun `callback-driven latch presents frame`() {
         val latch = VideoSurfaceLatch()
         val adapter = FakeSurfaceTextureAdapter(timestamp = 3_000L)
         latch.onFrameAvailable(timestampNs = 3_000L)
 
-        val result = latch.latch(
+        val success = latch.latch(
             surfaceTexture = adapter,
-            previewRequestVersion = 9L,
             allowRecoveryWithoutCallback = false,
             transformMatrix = FloatArray(16),
         )
 
-        assertNotNull(result)
-        assertEquals(3_000L, result?.timestampNs)
-        assertEquals(9L, result?.previewRequestVersion)
+        assertTrue(success)
+        assertEquals(3_000L, latch.lastPresentedTimestampNs)
         assertTrue(latch.hasPresentedFrame())
         assertEquals(1, adapter.updateCalls)
     }
@@ -79,16 +75,14 @@ class VideoSurfaceLatchTest {
             throwOnUpdate = true,
         )
         latch.onFrameAvailable(timestampNs = 5_000L)
-        val result = latch.latch(
+        val success = latch.latch(
             surfaceTexture = failing,
-            previewRequestVersion = 5L,
             allowRecoveryWithoutCallback = false,
             transformMatrix = FloatArray(16),
         )
 
-        assertNotNull(result)
-        assertEquals(4_000L, result?.timestampNs)
-        assertEquals(5L, result?.previewRequestVersion)
+        assertTrue(success)
+        assertEquals(4_000L, latch.lastPresentedTimestampNs)
     }
 
     private class FakeSurfaceTextureAdapter(

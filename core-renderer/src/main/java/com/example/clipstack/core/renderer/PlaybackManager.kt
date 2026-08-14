@@ -1,37 +1,30 @@
 package com.example.clipstack.core.renderer
 
-import android.os.Handler
 import com.example.clipstack.domain.editor.PlaybackState
-import com.example.clipstack.domain.editor.PreviewMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Single owner of all playback state: play/pause/seek/scrub/trim.
- *
- * Replaces: PlaybackRuntimeState, PlaybackEngineState, PlaybackTransitionReducer,
- * TrimPlaybackPolicy, TrimSessionController, TrimSession, RenderFrameCoordinator,
- * PreviewFrameState, PlaybackStatePublisher.
+ * Coordinates RenderIntent and Trim boundaries.
  */
 internal class PlaybackManager(
-    private val clock: PlaybackClock,
-    private val mainHandler: Handler,
     private val requestGlRender: () -> Unit,
     private val flushDecoders: (positionUs: Long) -> Unit,
 ) {
     // ─── State ─────────────────────────────────────────────────────
 
     private sealed interface Phase {
-        data class Playing(val looping: Boolean) : Phase
+        data object Playing : Phase
         data class Paused(val positionMs: Long) : Phase
         data class Scrubbing(val resumeOnEnd: Boolean) : Phase
     }
 
     @Volatile private var phase: Phase = Phase.Paused(0L)
     @Volatile private var durationMs: Long = 0L
-    private var surfaceAttached: Boolean = false
-
+    @Volatile private var manualPositionMs: Long = 0L
+    
     // Trim: committed range + optional draft (non-null = trim mode active)
     private var trimStart: Float = 0f
     private var trimEnd: Float = 1f
@@ -41,17 +34,10 @@ internal class PlaybackManager(
     // Preview versioning for decoder dedup
     private var previewVersion: Long = 0L
 
-    // Audio sync tracking
-    @Volatile private var audioSynced: Boolean = false
-    private var frameSyncCounter: Int = 0
-
     // ─── Observable outputs ────────────────────────────────────────
 
     private val _renderIntent = MutableStateFlow<RenderIntent>(RenderIntent.ShowFrame(0L))
     val renderIntent: StateFlow<RenderIntent> = _renderIntent.asStateFlow()
-
-    private val _playbackState = MutableStateFlow(PlaybackState())
-    val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
 
     // ─── Configuration ─────────────────────────────────────────────
 
@@ -64,79 +50,62 @@ internal class PlaybackManager(
         positionMs: Long,
         anchorToStart: Boolean = true,
     ) {
-        clock.seekTo(positionMs, isPlaying = false)
+        manualPositionMs = positionMs
         previewVersion++
         _renderIntent.value = RenderIntent.ShowPreview(
             positionUs = positionMs * 1000L,
             requestVersion = previewVersion,
             anchorToStart = anchorToStart,
         )
-        publishState()
         requestGlRender()
     }
 
     fun play() {
         val pos = resolvePlayPosition()
-        clock.reset(pos)
-        clock.anchor(pos)
-        audioSynced = true // Assume synced for now, or sync later via onFrameTick
-        phase = Phase.Playing(looping = trimDraft != null)
+        manualPositionMs = pos
+        phase = Phase.Playing
         previewVersion++
         _renderIntent.value = RenderIntent.PlayForward
-        // Start decoder immediately
         flushDecoders(pos * 1000L)
-        publishState()
         requestGlRender()
     }
 
     fun playFrom(positionMs: Long) {
-        clock.reset(positionMs)
-        clock.anchor(positionMs)
-        audioSynced = true
-        phase = Phase.Playing(looping = trimDraft != null)
+        manualPositionMs = positionMs
+        phase = Phase.Playing
         previewVersion++
         _renderIntent.value = RenderIntent.PlayForward
-        // Start decoder immediately
         flushDecoders(positionMs * 1000L)
-        publishState()
+        requestGlRender()
     }
 
-    fun pause() {
-        val pos = if (isPlaying()) clock.pause(durationMs) else clock.storedPositionMs()
-        audioSynced = false
-        phase = Phase.Paused(pos)
+    fun pause(currentPositionMs: Long) {
+        manualPositionMs = currentPositionMs
+        phase = Phase.Paused(currentPositionMs)
         previewVersion++
-        _renderIntent.value = RenderIntent.ShowFrame(pos * 1000L)
-        publishState()
+        _renderIntent.value = RenderIntent.ShowFrame(currentPositionMs * 1000L)
         requestGlRender()
     }
 
     fun seekTo(positionMs: Long, videoOnly: Boolean = false) {
-        clock.seekTo(positionMs, isPlaying = isPlaying())
-        if (isPlaying()) {
-            clock.anchor(positionMs)
-        } else {
+        manualPositionMs = positionMs
+        if (phase !is Phase.Playing) {
             phase = Phase.Paused(positionMs)
             previewVersion++
             _renderIntent.value = RenderIntent.ShowFrame(positionMs * 1000L)
         }
-        publishState()
         requestGlRender()
     }
 
     fun seekPreviewTo(positionMs: Long) {
-        audioSynced = false
         phase = Phase.Scrubbing(resumeOnEnd = false)
         seekAndShowPreview(positionMs, anchorToStart = trimAnchorToStart)
     }
 
     // ─── Scrub ─────────────────────────────────────────────────────
 
-    fun scrubStart(isPlaying: Boolean) {
-        if (isPlaying) {
-            clock.pause(durationMs)
-        }
-        audioSynced = false
+    fun scrubStart(isPlaying: Boolean, currentPositionMs: Long) {
+        manualPositionMs = currentPositionMs
         phase = Phase.Scrubbing(resumeOnEnd = isPlaying)
     }
 
@@ -156,16 +125,12 @@ internal class PlaybackManager(
 
     // ─── Trim ──────────────────────────────────────────────────────
 
-    fun enterTrimMode() {
-        if (isPlaying()) {
-            clock.pause(durationMs)
-        }
+    fun enterTrimMode(currentPositionMs: Long) {
         trimDraft = trimStart to trimEnd
-        val pos = getCurrentPositionMs()
-        phase = Phase.Paused(pos)
+        manualPositionMs = currentPositionMs
+        phase = Phase.Paused(currentPositionMs)
         previewVersion++
-        _renderIntent.value = RenderIntent.ShowFrame(pos * 1000L)
-        publishState()
+        _renderIntent.value = RenderIntent.ShowFrame(currentPositionMs * 1000L)
         requestGlRender()
     }
 
@@ -187,144 +152,78 @@ internal class PlaybackManager(
         val startPos = (trimStart * durationMs).toLong()
         phase = Phase.Paused(startPos)
         seekTo(startPos, videoOnly = false)
-        publishState()
     }
 
     fun exitTrimMode() {
         trimDraft = null
-        val pos = getCurrentPositionMs()
+        val pos = manualPositionMs
         seekTo(pos, videoOnly = false)
-        publishState()
     }
 
     fun setCommittedTrim(start: Float, end: Float) {
         trimStart = start.coerceIn(0f, 1f)
         trimEnd = end.coerceIn(0f, 1f).coerceAtLeast(trimStart + 0.01f)
-        publishState()
     }
 
     fun getCommittedTrim(): Pair<Float, Float> = trimStart to trimEnd
 
-    // ─── Frame Tick (called from onDrawFrame when playing) ─────────
+    // ─── Frame Tick ────────────────────────────────────────────────
 
-    fun onFrameTick(currentAudioPosMs: Long? = null) {
+    fun onFrameTick(currentPosMs: Long) {
         if (phase !is Phase.Playing) return
 
-        // Periodic A/V drift check
-        if (++frameSyncCounter % 30 == 0) {
-            syncWithExternalClock(currentAudioPosMs)
-        }
-
-        val pos = getCurrentPositionMs()
         val (windowStart, windowEnd) = activeTrimWindowMs()
 
-        if (pos >= windowEnd - 20L) {
-            val playing = phase as Phase.Playing
-            if (playing.looping) {
-                // Loop back to start
-                clock.anchor(windowStart)
-                flushDecoders(windowStart * 1000L)
-                previewVersion++
-                publishState()
-            } else {
-                // Stop at end
-                pause()
-            }
-        } else if (pos < windowStart - 1200L) {
-            // Drifted before start — loop or stop
-            val playing = phase as Phase.Playing
-            if (playing.looping) {
-                clock.anchor(windowStart)
-                flushDecoders(windowStart * 1000L)
-            } else {
-                pause()
-            }
-        }
-    }
-
-    fun syncWithExternalClock(externalPosMs: Long?) {
-        if (!isPlaying() || !clock.isAnchored()) return
-        val pos = externalPosMs ?: return
-        val expected = clock.currentPositionMs(durationMs, isPlaying = true)
-        if (kotlin.math.abs(pos - expected) > 300L) {
-            clock.anchor(pos)
+        if (currentPosMs >= windowEnd - 20L || currentPosMs < windowStart - 1200L) {
+            // Loop back to start
+            playFrom(windowStart)
         }
     }
 
     // ─── Surface lifecycle ─────────────────────────────────────────
 
-    fun onSurfaceAttached() {
-        surfaceAttached = true
-        // Re-emit current intent to trigger a render
-        val pos = getCurrentPositionMs()
-        if (!isPlaying()) {
+    fun onSurfaceAttached(currentPositionMs: Long) {
+        manualPositionMs = currentPositionMs
+        if (phase !is Phase.Playing) {
             previewVersion++
-            _renderIntent.value = RenderIntent.ShowFrame(pos * 1000L)
+            _renderIntent.value = RenderIntent.ShowFrame(currentPositionMs * 1000L)
         }
-    }
-
-    fun onSurfaceDetached() {
-        surfaceAttached = false
     }
 
     // ─── Queries ───────────────────────────────────────────────────
 
     fun isPlaying(): Boolean = phase is Phase.Playing
 
-    fun isAudioSynced(): Boolean = audioSynced
-
-    fun getCurrentPositionMs(): Long {
-        return clock.currentPositionMs(durationMs, isPlaying = isPlaying())
-    }
+    fun getCurrentPositionMs(): Long = manualPositionMs
 
     fun isInTrimMode(): Boolean = trimDraft != null
+    
+    fun getTrimRange(): Pair<Float, Float> = trimDraft ?: (trimStart to trimEnd)
 
     // ─── Reset ─────────────────────────────────────────────────────
 
     fun reset() {
         phase = Phase.Paused(0L)
-        clock.reset()
+        manualPositionMs = 0L
         trimStart = 0f
         trimEnd = 1f
         trimDraft = null
         trimAnchorToStart = true
         previewVersion = 0L
-        audioSynced = false
-        frameSyncCounter = 0
         durationMs = 0L
         _renderIntent.value = RenderIntent.ShowFrame(0L)
-        _playbackState.value = PlaybackState()
     }
 
     // ─── Private helpers ───────────────────────────────────────────
 
     private fun resolvePlayPosition(): Long {
-        val pos = clock.storedPositionMs()
         val (start, end) = activeTrimWindowMs()
-        return if (pos < start || pos >= end - 100L) start else pos
+        return if (manualPositionMs < start || manualPositionMs >= end - 100L) start else manualPositionMs
     }
 
     private fun activeTrimWindowMs(): Pair<Long, Long> {
         val s = trimDraft?.first ?: trimStart
         val e = trimDraft?.second ?: trimEnd
         return (s * durationMs).toLong() to (e * durationMs).toLong()
-    }
-
-    private fun publishState() {
-        val pos = getCurrentPositionMs()
-        val draft = trimDraft
-        _playbackState.value = PlaybackState(
-            isPlaying = isPlaying(),
-            currentTimeMs = pos,
-            durationMs = durationMs,
-            mainTrimStart = draft?.first ?: trimStart,
-            mainTrimEnd = draft?.second ?: trimEnd,
-            trimActiveHandle = when {
-                draft == null -> null
-                trimAnchorToStart -> "START"
-                else -> "END"
-            },
-            isTrimLooping = isPlaying() && (phase as? Phase.Playing)?.looping == true,
-        )
     }
 }
