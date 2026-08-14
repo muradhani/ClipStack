@@ -13,6 +13,7 @@ import com.example.clipstack.domain.Subtitle
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "clipstack_projects")
@@ -90,13 +91,13 @@ class ProjectRepository(private val context: Context) {
                         },
                         createdAt = obj.optLong("createdAt", 0L)
                     )
-                } catch (e: Exception) {
-                    Log.w(TAG, "Skipping corrupt project entry at index $i", e)
+                } catch (error: JSONException) {
+                    Log.w(TAG, "Skipping corrupt project entry at index $i", error)
                     null
                 }
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse projects JSON, resetting", e)
+        } catch (error: JSONException) {
+            Log.e(TAG, "Failed to parse projects JSON, resetting", error)
             emptyList()
         }
     }

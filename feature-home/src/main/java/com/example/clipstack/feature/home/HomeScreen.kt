@@ -50,6 +50,7 @@ fun HomeScreen(
             .fillMaxSize()
             .background(colors.bg)
             .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
         // Header
         Row(

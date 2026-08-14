@@ -11,6 +11,16 @@ interface PlaybackController {
     fun playFrom(positionMs: Long)
     fun pause()
     fun seekTo(positionMs: Long, videoOnly: Boolean = false)
+    fun seekPreviewTo(positionMs: Long)
+
+    fun scrubStart()
+    fun scrubMove(positionMs: Long)
+    fun scrubEnd(positionMs: Long)
+
+    fun enterTrimMode()
+    fun updateTrimPreview(start: Float, end: Float, anchorToStart: Boolean)
+    fun applyTrimPreview()
+    fun exitTrimMode()
     fun isPlaying(): Boolean
     fun getCurrentPositionMs(): Long
     fun getDurationMs(): Long
