@@ -7,6 +7,8 @@ import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.FrameDropEffect
@@ -89,7 +91,16 @@ class TransformerExportTask(
             
         val mainEditedItem = EditedMediaItem.Builder(mainItem)
             .setRemoveAudio(config.mainVolume == 0f)
-            .setEffects(Effects(ImmutableList.of(), ImmutableList.copyOf(mainEffects)))
+            .setEffects(
+                Effects(
+                    if (config.mainVolume > 0f && config.mainVolume != 1f) {
+                        ImmutableList.of(createAudioProcessor(config.mainVolume))
+                    } else {
+                        ImmutableList.of()
+                    },
+                    ImmutableList.copyOf(mainEffects)
+                )
+            )
             .build()
         
         val sequences = mutableListOf<EditedMediaItemSequence>()
@@ -103,7 +114,16 @@ class TransformerExportTask(
             val gpItem = MediaItem.fromUri(gpUri)
             val gpEditedItem = EditedMediaItem.Builder(gpItem)
                 .setRemoveAudio(config.gameplayVolume == 0f)
-                .setEffects(Effects(ImmutableList.of(), ImmutableList.copyOf(gpEffects)))
+                .setEffects(
+                    Effects(
+                        if (config.gameplayVolume > 0f && config.gameplayVolume != 1f) {
+                            ImmutableList.of(createAudioProcessor(config.gameplayVolume))
+                        } else {
+                            ImmutableList.of()
+                        },
+                        ImmutableList.copyOf(gpEffects)
+                    )
+                )
                 .build()
             sequences.add(EditedMediaItemSequence(gpEditedItem))
         }
@@ -113,6 +133,17 @@ class TransformerExportTask(
             val musicItem = MediaItem.fromUri(musicUri)
             val musicEditedItem = EditedMediaItem.Builder(musicItem)
                 .setRemoveVideo(true)
+                .setRemoveAudio(config.musicVolume == 0f)
+                .setEffects(
+                    Effects(
+                        if (config.musicVolume > 0f && config.musicVolume != 1f) {
+                            ImmutableList.of(createAudioProcessor(config.musicVolume))
+                        } else {
+                            ImmutableList.of()
+                        },
+                        ImmutableList.of()
+                    )
+                )
                 .build()
             sequences.add(EditedMediaItemSequence(musicEditedItem))
         }
@@ -180,6 +211,14 @@ class TransformerExportTask(
 
         progressJob.cancel()
         result
+    }
+
+    private fun createAudioProcessor(volume: Float): AudioProcessor {
+        val processor = ChannelMixingAudioProcessor()
+        for (i in 1..6) {
+            processor.putChannelMixingMatrix(ChannelMixingMatrix.create(i, i).scaleBy(volume))
+        }
+        return processor
     }
 
     private fun applyLayoutEffects(effects: MutableList<Effect>, layout: LayoutType, isMain: Boolean) {
