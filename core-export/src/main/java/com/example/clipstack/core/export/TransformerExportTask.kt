@@ -8,12 +8,15 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.effect.OverlayEffect
-import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.effect.BitmapOverlay
-import androidx.media3.effect.OverlaySettings
+import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.MatrixTransformation
+import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.OverlaySettings
+import androidx.media3.effect.Presentation
+import androidx.media3.effect.ScaleAndRotateTransformation
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.ExportException
@@ -21,6 +24,7 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.Transformer.Listener
 import androidx.media3.transformer.Effects
+import androidx.media3.transformer.VideoEncoderSettings
 import com.example.clipstack.core.renderer.TextTextureGenerator
 import com.example.clipstack.domain.LayoutType
 import com.example.clipstack.domain.Subtitle
@@ -43,9 +47,18 @@ class TransformerExportTask(
         val gpUri = timeline.gameplayVideo?.uri
         val musicUri = config.musicUri
 
+        val encoderFactory = DefaultEncoderFactory.Builder(context)
+            .setRequestedVideoEncoderSettings(
+                VideoEncoderSettings.Builder()
+                    .setBitrate(config.bitRate)
+                    .build()
+            )
+            .build()
+
         val transformer = Transformer.Builder(context)
             .setVideoMimeType(MimeTypes.VIDEO_H264)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
+            .setEncoderFactory(encoderFactory)
             .build()
 
         val deferred = CompletableDeferred<ExportResult>()
@@ -111,8 +124,21 @@ class TransformerExportTask(
             sequences.add(EditedMediaItemSequence(musicEditedItem))
         }
 
-        // 5. Global Effects (Subtitles + Watermark)
+        // 5. Global Effects (Resolution + FPS + Subtitles + Watermark)
         val compositionEffects = mutableListOf<Effect>()
+
+        // Apply requested resolution
+        compositionEffects.add(
+            Presentation.createForWidthAndHeight(
+                config.width,
+                config.height,
+                Presentation.LAYOUT_SCALE_TO_FIT
+            )
+        )
+
+        // Apply requested frame rate
+        compositionEffects.add(FrameDropEffect.createDefaultFrameDropEffect(config.fps.toFloat()))
+
         val subtitles = if (config.isPro) {
             timeline.subtitles
         } else {

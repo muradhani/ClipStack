@@ -26,7 +26,7 @@ class SettingsRepository(private val context: Context) {
 
     // Pro User Status
     val isProUser: Flow<Boolean> = context.settingsStore.data.map { prefs ->
-        prefs[IS_PRO_USER_KEY] ?: false
+        BuildConfig.DEBUG || (prefs[IS_PRO_USER_KEY] ?: false)
     }
 
     suspend fun setProUser(isPro: Boolean) {
