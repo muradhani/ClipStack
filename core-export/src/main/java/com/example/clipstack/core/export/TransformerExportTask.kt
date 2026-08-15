@@ -29,10 +29,15 @@ import com.example.clipstack.core.renderer.TextTextureGenerator
 import com.example.clipstack.domain.LayoutType
 import com.example.clipstack.domain.Subtitle
 import com.example.clipstack.domain.ExportConfig
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import com.google.common.collect.ImmutableList
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 @OptIn(UnstableApi::class)
 class TransformerExportTask(
@@ -60,18 +65,6 @@ class TransformerExportTask(
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .setEncoderFactory(encoderFactory)
             .build()
-
-        val deferred = CompletableDeferred<ExportResult>()
-
-        transformer.addListener(object : Listener {
-            override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                deferred.complete(exportResult)
-            }
-
-            override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
-                deferred.completeExceptionally(exportException)
-            }
-        })
 
         // 1. Calculate Trim
         val totalDurationUs = getVideoDurationUs(mainUri)
@@ -154,19 +147,39 @@ class TransformerExportTask(
             .setEffects(Effects(ImmutableList.of(), ImmutableList.copyOf(compositionEffects)))
             .build()
 
-        transformer.start(composition, outputPath)
-
-        // Progress polling - MUST happen on the same thread (Main) where transformer was created
-        while (!deferred.isCompleted) {
+        // Start polling progress in a separate coroutine
+        val progressJob = launch {
             val progressHolder = androidx.media3.transformer.ProgressHolder()
-            val state = transformer.getProgress(progressHolder)
-            if (state != Transformer.PROGRESS_STATE_WAITING_FOR_AVAILABILITY) {
-                onProgress(progressHolder.progress / 100f)
+            while (isActive) {
+                val state = transformer.getProgress(progressHolder)
+                if (state != Transformer.PROGRESS_STATE_WAITING_FOR_AVAILABILITY) {
+                    onProgress(progressHolder.progress / 100f)
+                }
+                delay(200)
             }
-            kotlinx.coroutines.delay(200)
         }
 
-        deferred.await()
+        val result = suspendCancellableCoroutine<ExportResult> { continuation ->
+            val listener = object : Listener {
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    if (continuation.isActive) continuation.resume(exportResult)
+                }
+
+                override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                    if (continuation.isActive) continuation.resumeWithException(exportException)
+                }
+            }
+            transformer.addListener(listener)
+            
+            continuation.invokeOnCancellation {
+                transformer.cancel()
+            }
+            
+            transformer.start(composition, outputPath)
+        }
+
+        progressJob.cancel()
+        result
     }
 
     private fun applyLayoutEffects(effects: MutableList<Effect>, layout: LayoutType, isMain: Boolean) {

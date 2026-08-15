@@ -16,13 +16,16 @@ import com.example.clipstack.core.renderer.EditorEngine
 import com.example.clipstack.data.BillingManager
 import com.example.clipstack.data.SettingsRepository
 import com.example.clipstack.domain.ExportConfig
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.coroutines.cancellation.CancellationException
 
 class ExportViewModel(
     private val application: Application,
@@ -46,7 +49,15 @@ class ExportViewModel(
     fun startExport(resolution: String, fps: Int, quality: String) {
         if (_state.value is ExportState.Exporting) return
 
-        viewModelScope.launch {
+        val handler = CoroutineExceptionHandler { _, e ->
+            if (e !is CancellationException) {
+                Log.e(TAG, "Export failed", e)
+                _state.value = ExportState.Error(e.message ?: "Export failed")
+            }
+            exportJob = null
+        }
+
+        exportJob = viewModelScope.launch(handler) {
             val isPro = settingsRepository.isProUser.first()
             if (!isPro && (resolution == "1080p" || fps == 60)) {
                 _state.value = ExportState.Error("1080p/60fps is a Pro feature")
@@ -82,78 +93,71 @@ class ExportViewModel(
 
             _state.value = ExportState.Exporting(0f)
 
-            try {
-                val hwAccel = settingsRepository.isHardwareAcceleration.first()
-                val config = ExportConfig(
-                    width = width,
-                    height = height,
-                    fps = fps,
-                    bitRate = bitRate,
-                    timeline = timeline,
-                    mainVideoUri = mainUri,
-                    musicUri = videoEngine.getBackgroundMusicUri(),
-                    mainVolume = 1.0f, // Or fetch from engine if supported
-                    gameplayVolume = 1.0f,
-                    musicVolume = videoEngine.getBackgroundMusicVolume(),
-                    trimStartFrac = trimStart,
-                    trimEndFrac = trimEnd,
-                    useHardwareAcceleration = hwAccel,
-                    isPro = isPro
-                )
-                val task = TransformerExportTask(application, config, outputFile.absolutePath)
-                task.execute { progress ->
-                    _state.value = ExportState.Exporting(progress)
-                }
-                _state.value = ExportState.Done(outputFile.absolutePath)
-            } catch (e: Exception) {
-                Log.e(TAG, "Export failed", e)
-                _state.value = ExportState.Error(e.message ?: "Export failed")
+            val hwAccel = settingsRepository.isHardwareAcceleration.first()
+            val config = ExportConfig(
+                width = width,
+                height = height,
+                fps = fps,
+                bitRate = bitRate,
+                timeline = timeline,
+                mainVideoUri = mainUri,
+                musicUri = videoEngine.getBackgroundMusicUri(),
+                mainVolume = 1.0f,
+                gameplayVolume = 1.0f,
+                musicVolume = videoEngine.getBackgroundMusicVolume(),
+                trimStartFrac = trimStart,
+                trimEndFrac = trimEnd,
+                useHardwareAcceleration = hwAccel,
+                isPro = isPro
+            )
+            val task = TransformerExportTask(application, config, outputFile.absolutePath)
+            task.execute { progress ->
+                _state.value = ExportState.Exporting(progress)
             }
+            _state.value = ExportState.Done(outputFile.absolutePath)
+            exportJob = null
         }
     }
 
     /** Copy the exported file into the device gallery via MediaStore. */
-    fun saveToGallery(): Boolean {
+    fun saveToGallery(): Boolean = runCatching {
         val filePath = (_state.value as? ExportState.Done)?.filePath ?: return false
         val sourceFile = File(filePath)
         if (!sourceFile.exists()) return false
 
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Video.Media.DISPLAY_NAME, sourceFile.name)
-                    put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                    put(
-                        MediaStore.Video.Media.RELATIVE_PATH,
-                        Environment.DIRECTORY_MOVIES + "/ClipStack"
-                    )
-                    put(MediaStore.Video.Media.IS_PENDING, 1)
-                }
-                val resolver = application.contentResolver
-                val uri = resolver.insert(
-                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values
-                ) ?: return false
-
-                resolver.openOutputStream(uri)?.use { out ->
-                    sourceFile.inputStream().use { it.copyTo(out) }
-                }
-                values.clear()
-                values.put(MediaStore.Video.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-                true
-            } else {
-                val moviesDir = Environment.getExternalStoragePublicDirectory(
-                    Environment.DIRECTORY_MOVIES
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, sourceFile.name)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(
+                    MediaStore.Video.Media.RELATIVE_PATH,
+                    Environment.DIRECTORY_MOVIES + "/ClipStack"
                 )
-                val destDir = File(moviesDir, "ClipStack").apply { mkdirs() }
-                val destFile = File(destDir, sourceFile.name)
-                sourceFile.copyTo(destFile, overwrite = true)
-                true
+                put(MediaStore.Video.Media.IS_PENDING, 1)
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Save to gallery failed", e)
-            false
+            val resolver = application.contentResolver
+            val uri = resolver.insert(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values
+            ) ?: return false
+
+            resolver.openOutputStream(uri)?.use { out ->
+                sourceFile.inputStream().use { it.copyTo(out) }
+            }
+            values.clear()
+            values.put(MediaStore.Video.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } else {
+            val moviesDir = Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_MOVIES
+            )
+            val destDir = File(moviesDir, "ClipStack").apply { mkdirs() }
+            val destFile = File(destDir, sourceFile.name)
+            sourceFile.copyTo(destFile, overwrite = true)
         }
+        true
+    }.getOrElse { e ->
+        Log.e(TAG, "Save to gallery failed", e)
+        false
     }
 
     /** Return a share Intent for the exported file. */
@@ -208,9 +212,12 @@ class ExportViewModel(
     }
 
     fun cancelExport() {
-        exportJob?.cancel()
+        val job = exportJob
         exportJob = null
-        _state.value = ExportState.Idle
+        viewModelScope.launch {
+            job?.cancelAndJoin()
+            _state.value = ExportState.Idle
+        }
     }
 
     fun reset() {
