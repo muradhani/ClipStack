@@ -128,7 +128,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         }
         extractor.release()
 
-        val newTimeline = timeline.copy(mainVideo = VideoClip("main_video", uri, durMs, 0, 0))
+        val newTimeline = timeline.copy(mainVideo = VideoClip("main_video_${uri.hashCode()}", uri, durMs, 0, 0))
         this.timeline = newTimeline
         
         // Force preparation if gl is already ready
@@ -168,7 +168,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
     override fun addGameplayVideo(uri: Uri) {
         if (timeline.gameplayVideo?.uri == uri) return
         updateTimeline(
-            newTimeline = timeline.copy(gameplayVideo = VideoClip("gameplay_video", uri, 0, 0, 0)),
+            newTimeline = timeline.copy(gameplayVideo = VideoClip("gameplay_video_${uri.hashCode()}", uri, 0, 0, 0)),
             requiresRendererPreparation = true,
             requiresAudioSync = false,
         )
@@ -433,7 +433,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
             current?.cleanup()
             return null
         }
-        if (current != null && current.clip.id == clip.id) {
+        if (current != null && current.clip.id == clip.id && current.clip.uri == clip.uri) {
             return current
         }
         current?.cleanup()
