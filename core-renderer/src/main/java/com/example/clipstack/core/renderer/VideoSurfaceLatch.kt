@@ -54,4 +54,6 @@ internal class VideoSurfaceLatch {
     }
 
     fun hasPresentedFrame(): Boolean = hasPresentedFrame
+
+    fun isFrameAvailable(): Boolean = frameAvailable
 }

@@ -17,10 +17,13 @@ class VideoExtractor(private val context: Context, private val uri: Uri) {
         private set
 
     init {
-        extractor.setDataSource(context, uri, null)
-        findVideoTrack()
-        check(videoTrackIndex >= 0 && videoFormat != null) {
-            "No video track found for uri=$uri"
+        try {
+            extractor.setDataSource(context, uri, null)
+            findVideoTrack()
+        } catch (e: Exception) {
+            android.util.Log.e("VideoExtractor", "Failed to set data source for uri=$uri", e)
+            videoTrackIndex = -1
+            videoFormat = null
         }
     }
 

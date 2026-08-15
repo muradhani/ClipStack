@@ -102,31 +102,12 @@ abstract class BaseRenderer : VideoEngine {
             renderPending = false
             if (eglSurface != EGL14.EGL_NO_SURFACE) {
                 onDrawFrame()
-                if (timestampNs != -1L) {
-                    eglCore?.setPresentationTime(eglSurface, timestampNs)
-                }
+                // Use provided timestamp or system time if none provided
+                val pts = if (timestampNs != -1L) timestampNs else System.nanoTime()
+                eglCore?.setPresentationTime(eglSurface, pts)
                 eglCore?.swapBuffers(eglSurface)
             }
         }
-    }
-
-    /**
-     * Renders a single frame synchronously, blocking until the GL thread completes.
-     * Used for offline export where each frame must finish before the encoder drains.
-     */
-    fun renderFrameBlocking(timestampNs: Long) {
-        val latch = CountDownLatch(1)
-        glHandler.post {
-            if (eglSurface != EGL14.EGL_NO_SURFACE) {
-                onDrawFrame()
-                if (timestampNs != -1L) {
-                    eglCore?.setPresentationTime(eglSurface, timestampNs)
-                }
-                eglCore?.swapBuffers(eglSurface)
-            }
-            latch.countDown()
-        }
-        latch.await()
     }
 
     override fun release() {

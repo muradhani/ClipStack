@@ -30,6 +30,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.koin.compose)
+    implementation(libs.androidx.media3.transformer)
+    implementation(libs.androidx.media3.common)
 }
 
 

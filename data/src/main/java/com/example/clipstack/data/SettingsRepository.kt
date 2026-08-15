@@ -22,6 +22,16 @@ class SettingsRepository(private val context: Context) {
     private val NOTIFICATIONS_KEY = booleanPreferencesKey("notifications")
     private val EXPORT_LOCATION_KEY = stringPreferencesKey("export_location")
     private val DEFAULT_FORMAT_KEY = stringPreferencesKey("default_format")
+    private val IS_PRO_USER_KEY = booleanPreferencesKey("is_pro_user")
+
+    // Pro User Status
+    val isProUser: Flow<Boolean> = context.settingsStore.data.map { prefs ->
+        prefs[IS_PRO_USER_KEY] ?: false
+    }
+
+    suspend fun setProUser(isPro: Boolean) {
+        context.settingsStore.edit { it[IS_PRO_USER_KEY] = isPro }
+    }
 
     // Theme
     val isDarkTheme: Flow<Boolean?> = context.settingsStore.data.map { prefs ->

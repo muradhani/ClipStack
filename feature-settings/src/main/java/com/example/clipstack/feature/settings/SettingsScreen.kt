@@ -58,6 +58,8 @@ fun SettingsScreen(
     onHardwareAccelerationChanged: (Boolean) -> Unit = {},
     notificationsEnabled: Boolean = true,
     onNotificationsChanged: (Boolean) -> Unit = {},
+    isPro: Boolean = false,
+    onUpgrade: (android.app.Activity) -> Unit = {}
 ) {
     val colors = LocalClipStackColors.current
 
@@ -82,7 +84,11 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(22.dp)
         ) {
             Spacer(modifier = Modifier.height(4.dp))
-            ProCard()
+            if (!isPro) {
+                ProCard(onClick = { onUpgrade(it) })
+            } else {
+                ProStatusCard()
+            }
 
             SettingsSection(title = "APPEARANCE") {
                 SettingsRow(
@@ -165,7 +171,8 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun ProCard() {
+private fun ProCard(onClick: (android.app.Activity) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -175,6 +182,10 @@ private fun ProCard() {
                     colors = listOf(Color(0xFF2A1470), Violet)
                 )
             )
+            .clickable { 
+                val activity = context as? android.app.Activity
+                if (activity != null) onClick(activity)
+            }
             .padding(20.dp)
     ) {
         Box(
@@ -228,6 +239,27 @@ private fun ProCard() {
                     fontWeight = FontWeight.Bold
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ProStatusCard() {
+    val colors = LocalClipStackColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(Brush.horizontalGradient(listOf(Color(0xFF00C2FF), Color(0xFF007AFF))))
+            .padding(20.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ZapIcon()
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("PRO ACCOUNT ACTIVE", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+            Text("You have unlimited access to all features.", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
     }
 }

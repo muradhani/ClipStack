@@ -27,4 +27,5 @@ interface EditorEngine : VideoEngine {
     fun hasBackgroundMusic(): Boolean
     fun getTimeline(): Timeline
     fun getMainVideoUri(): Uri?
+    fun setProStatus(isPro: Boolean)
 }

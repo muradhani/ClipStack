@@ -57,20 +57,28 @@ class ClipRenderer(
 
         // Read video dimensions and rotation
         val format = extractor.videoFormat
-        val w = format?.getInteger(MediaFormat.KEY_WIDTH) ?: 0
-        val h = format?.getInteger(MediaFormat.KEY_HEIGHT) ?: 0
-        rotation = if (format?.containsKey(MediaFormat.KEY_ROTATION) == true) {
-            format.getInteger(MediaFormat.KEY_ROTATION)
+        if (format == null) {
+            android.util.Log.e("ClipRenderer", "Failed to prepare extractor for ${clip.uri}")
+            videoWidth = 1280
+            videoHeight = 720
+            rotation = 0
+            extractor.release()
         } else {
-            0
-        }
+            val w = format.getInteger(MediaFormat.KEY_WIDTH)
+            val h = format.getInteger(MediaFormat.KEY_HEIGHT)
+            rotation = if (format.containsKey(MediaFormat.KEY_ROTATION) == true) {
+                format.getInteger(MediaFormat.KEY_ROTATION)
+            } else {
+                0
+            }
 
-        if (rotation == 90 || rotation == 270) {
-            videoWidth = h; videoHeight = w
-        } else {
-            videoWidth = w; videoHeight = h
+            if (rotation == 90 || rotation == 270) {
+                videoWidth = h; videoHeight = w
+            } else {
+                videoWidth = w; videoHeight = h
+            }
+            extractor.release()
         }
-        extractor.release()
 
         player = ExoPlayer.Builder(context).build().apply {
             setVideoSurface(Surface(surfaceTexture))
