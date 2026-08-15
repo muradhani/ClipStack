@@ -85,6 +85,8 @@ fun ExportScreen(
     onBack: () -> Unit,
     onSaveToGallery: () -> Unit,
     onShare: () -> Unit,
+    onTikTok: () -> Unit,
+    onInstagram: () -> Unit,
     videoDurationMs: Long = 0L
 ) {
     val colors = LocalClipStackColors.current
@@ -140,13 +142,16 @@ fun ExportScreen(
             is ExportViewModel.ExportState.Done -> ExportDoneState(
                 modifier = Modifier.padding(innerPadding),
                 onSave = onSaveToGallery,
-                onShare = onShare
+                onShare = onShare,
+                onTikTok = onTikTok,
+                onInstagram = onInstagram
             )
 
             is ExportViewModel.ExportState.Error -> ExportErrorState(
                 modifier = Modifier.padding(innerPadding),
                 message = state.message,
-                onRetry = { viewModel.reset() }
+                onRetry = { viewModel.reset() },
+                onUpgrade = { activity -> viewModel.purchasePro(activity) }
             )
 
             is ExportViewModel.ExportState.Exporting -> ExportingState(
@@ -555,7 +560,9 @@ private fun ExportingState(
 private fun ExportDoneState(
     modifier: Modifier = Modifier,
     onSave: () -> Unit,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    onTikTok: () -> Unit,
+    onInstagram: () -> Unit
 ) {
     val colors = LocalClipStackColors.current
     val scale by animateFloatAsState(
@@ -611,6 +618,8 @@ private fun ExportDoneState(
             modifier = Modifier.widthIn(max = 280.dp)
         )
         Spacer(modifier = Modifier.height(28.dp))
+        
+        // Primary Actions
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -644,6 +653,53 @@ private fun ExportDoneState(
                 }
             }
         }
+        
+        Spacer(modifier = Modifier.height(16.dp))
+        HorizontalDivider(color = colors.border, thickness = 1.dp)
+        Spacer(modifier = Modifier.height(16.dp))
+        
+        // Social Direct Actions
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            SocialButton(
+                modifier = Modifier.weight(1f),
+                label = "TikTok",
+                icon = Icons.Default.Bolt,
+                color = Color.Black,
+                onClick = onTikTok
+            )
+            SocialButton(
+                modifier = Modifier.weight(1f),
+                label = "Instagram",
+                icon = Icons.Default.AutoAwesome,
+                color = Color(0xFFE4405F),
+                onClick = onInstagram
+            )
+        }
+    }
+}
+
+@Composable
+private fun SocialButton(
+    modifier: Modifier = Modifier,
+    label: String,
+    icon: ImageVector,
+    color: Color,
+    onClick: () -> Unit
+) {
+    Button(
+        onClick = onClick,
+        modifier = modifier.height(54.dp),
+        shape = RoundedCornerShape(18.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = Color.White)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(label, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+        }
     }
 }
 
@@ -663,9 +719,13 @@ private fun ExportSectionLabel(title: String) {
 private fun ExportErrorState(
     modifier: Modifier = Modifier,
     message: String,
-    onRetry: () -> Unit
+    onRetry: () -> Unit,
+    onUpgrade: (android.app.Activity) -> Unit
 ) {
     val colors = LocalClipStackColors.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val isProError = message.contains("Pro feature", ignoreCase = true)
+    
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -679,18 +739,18 @@ private fun ExportErrorState(
             modifier = Modifier
                 .size(96.dp)
                 .clip(CircleShape)
-                .background(Color(0xFFFF5252).copy(alpha = 0.16f)),
+                .background(if (isProError) Violet.copy(alpha = 0.16f) else Color(0xFFFF5252).copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center
         ) {
             Box(
                 modifier = Modifier
                     .size(72.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFFFF5252)),
+                    .background(if (isProError) Violet else Color(0xFFFF5252)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Default.ErrorOutline,
+                    imageVector = if (isProError) Icons.Default.Bolt else Icons.Default.ErrorOutline,
                     contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier.size(34.dp)
@@ -699,7 +759,7 @@ private fun ExportErrorState(
         }
         Spacer(modifier = Modifier.height(24.dp))
         Text(
-            text = "Export Failed",
+            text = if (isProError) "Pro Feature" else "Export Failed",
             color = colors.tx,
             fontSize = 28.sp,
             fontWeight = FontWeight.Bold
@@ -714,6 +774,24 @@ private fun ExportErrorState(
             modifier = Modifier.widthIn(max = 280.dp)
         )
         Spacer(modifier = Modifier.height(28.dp))
+        
+        if (isProError) {
+            Button(
+                onClick = { 
+                    val activity = context as? android.app.Activity
+                    if (activity != null) onUpgrade(activity)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Violet, contentColor = Color.White)
+            ) {
+                Text("Unlock Pro", fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+        
         Button(
             onClick = onRetry,
             modifier = Modifier
@@ -721,11 +799,11 @@ private fun ExportErrorState(
                 .height(54.dp),
             shape = RoundedCornerShape(18.dp),
             colors = ButtonDefaults.buttonColors(
-                containerColor = Violet,
-                contentColor = Color.White
+                containerColor = colors.s1,
+                contentColor = colors.tx
             )
         ) {
-            Text("Try Again", fontWeight = FontWeight.SemiBold)
+            Text(if (isProError) "Back" else "Try Again", fontWeight = FontWeight.SemiBold)
         }
     }
 }

@@ -33,6 +33,7 @@ import com.example.clipstack.feature.settings.SettingsScreen
 import com.example.clipstack.domain.LayoutType
 import com.example.clipstack.data.ProjectRepository
 import com.example.clipstack.data.SettingsRepository
+import com.example.clipstack.data.BillingManager
 import org.koin.android.ext.android.inject
 
 import android.Manifest
@@ -74,6 +75,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestPermissions()
+
+        lifecycleScope.launch {
+            settingsRepository.isProUser.collect { isPro ->
+                videoEngine.setProStatus(isPro)
+            }
+        }
 
         setContent {
             val systemDark = isSystemInDarkTheme()
@@ -271,6 +278,24 @@ class MainActivity : ComponentActivity() {
                                 exportViewModel.createShareIntent()?.let { intent ->
                                     startActivity(Intent.createChooser(intent, "Share video"))
                                 }
+                            },
+                            onTikTok = {
+                                exportViewModel.createTikTokIntent()?.let { intent ->
+                                    try {
+                                        startActivity(intent)
+                                    } catch (e: Exception) {
+                                        Toast.makeText(this@MainActivity, "TikTok not installed", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            onInstagram = {
+                                exportViewModel.createInstagramReelsIntent()?.let { intent ->
+                                    try {
+                                        startActivity(intent)
+                                    } catch (e: Exception) {
+                                        Toast.makeText(this@MainActivity, "Instagram not installed", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
                             }
                         )
                     }
@@ -279,6 +304,10 @@ class MainActivity : ComponentActivity() {
                             .collectAsState(initial = true)
                         val notifs by settingsRepository.isNotificationsEnabled
                             .collectAsState(initial = true)
+                        val isPro by settingsRepository.isProUser
+                            .collectAsState(initial = false)
+                        val billingManager: BillingManager by inject()
+
                         SettingsScreen(
                             onBack = { navController.popBackStack() },
                             isDarkTheme = isDark,
@@ -293,6 +322,10 @@ class MainActivity : ComponentActivity() {
                             notificationsEnabled = notifs,
                             onNotificationsChanged = { enabled ->
                                 lifecycleScope.launch(Dispatchers.IO) { settingsRepository.setNotificationsEnabled(enabled) }
+                            },
+                            isPro = isPro,
+                            onUpgrade = { activity ->
+                                billingManager.purchasePro(activity)
                             }
                         )
                     }

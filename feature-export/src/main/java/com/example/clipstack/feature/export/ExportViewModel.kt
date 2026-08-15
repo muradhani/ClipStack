@@ -11,9 +11,11 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.clipstack.core.export.ExportTask
+import com.example.clipstack.core.export.TransformerExportTask
 import com.example.clipstack.core.renderer.EditorEngine
+import com.example.clipstack.data.BillingManager
 import com.example.clipstack.data.SettingsRepository
+import com.example.clipstack.domain.ExportConfig
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,7 +27,8 @@ import java.io.File
 class ExportViewModel(
     private val application: Application,
     private val videoEngine: EditorEngine,
-    private val settingsRepository: SettingsRepository
+    private val settingsRepository: SettingsRepository,
+    private val billingManager: BillingManager
 ) : AndroidViewModel(application) {
 
     sealed class ExportState {
@@ -43,56 +46,61 @@ class ExportViewModel(
     fun startExport(resolution: String, fps: Int, quality: String) {
         if (_state.value is ExportState.Exporting) return
 
-        val mainUri = videoEngine.getMainVideoUri()
-        if (mainUri == null) {
-            _state.value = ExportState.Error("No video loaded")
-            return
-        }
-
-        val (width, height) = run {
-            val (aw, ah) = videoEngine.getOutputAspectRatio()
-            val ratio = aw / ah
-            val longestEdge = if (resolution == "720p") 1280 else 1920
-            if (ratio <= 1f) {
-                // Portrait or square: height is longest
-                val h = longestEdge
-                val w = (h * ratio).toInt().let { it - it % 2 } // ensure even
-                w to h
-            } else {
-                // Landscape: width is longest
-                val w = longestEdge
-                val h = (w / ratio).toInt().let { it - it % 2 }
-                w to h
+        viewModelScope.launch {
+            val isPro = settingsRepository.isProUser.first()
+            if (!isPro && (resolution == "1080p" || fps == 60)) {
+                _state.value = ExportState.Error("1080p/60fps is a Pro feature")
+                return@launch
             }
-        }
 
-        val bitRate = calculateBitrate(quality, resolution, fps)
+            val mainUri = videoEngine.getMainVideoUri()
+            if (mainUri == null) {
+                _state.value = ExportState.Error("No video loaded")
+                return@launch
+            }
 
-        val timeline = videoEngine.getTimeline()
-        val (trimStart, trimEnd) = videoEngine.getMainTrimRange()
+            val (width, height) = run {
+                val (aw, ah) = videoEngine.getOutputAspectRatio()
+                val ratio = aw / ah
+                val longestEdge = if (resolution == "720p") 1280 else 1920
+                if (ratio <= 1f) {
+                    val h = longestEdge
+                    val w = (h * ratio).toInt().let { it - it % 2 }
+                    w to h
+                } else {
+                    val w = longestEdge
+                    val h = (w / ratio).toInt().let { it - it % 2 }
+                    w to h
+                }
+            }
 
-        val outputDir = File(application.cacheDir, EXPORT_CACHE_DIR).apply { mkdirs() }
-        val outputFile = File(outputDir, "ClipStack_${System.currentTimeMillis()}.mp4")
+            val bitRate = calculateBitrate(quality, resolution, fps)
+            val timeline = videoEngine.getTimeline()
+            val (trimStart, trimEnd) = videoEngine.getMainTrimRange()
+            val outputDir = File(application.cacheDir, EXPORT_CACHE_DIR).apply { mkdirs() }
+            val outputFile = File(outputDir, "ClipStack_${System.currentTimeMillis()}.mp4")
 
-        _state.value = ExportState.Exporting(0f)
+            _state.value = ExportState.Exporting(0f)
 
-        exportJob = viewModelScope.launch {
             try {
                 val hwAccel = settingsRepository.isHardwareAcceleration.first()
-                val config = ExportTask.ExportConfig(
+                val config = ExportConfig(
                     width = width,
                     height = height,
                     fps = fps,
                     bitRate = bitRate,
+                    timeline = timeline,
                     mainVideoUri = mainUri,
-                    gameplayVideoUri = timeline.gameplayVideo?.uri,
-                    layout = timeline.layout,
-                    subtitles = timeline.subtitles,
+                    musicUri = videoEngine.getBackgroundMusicUri(),
+                    mainVolume = 1.0f, // Or fetch from engine if supported
+                    gameplayVolume = 1.0f,
+                    musicVolume = videoEngine.getBackgroundMusicVolume(),
                     trimStartFrac = trimStart,
                     trimEndFrac = trimEnd,
-                    useHardwareAcceleration = hwAccel
+                    useHardwareAcceleration = hwAccel,
+                    isPro = isPro
                 )
-                val task = ExportTask(application, config, outputFile.absolutePath)
+                val task = TransformerExportTask(application, config, outputFile.absolutePath)
                 task.execute { progress ->
                     _state.value = ExportState.Exporting(progress)
                 }
@@ -165,6 +173,38 @@ class ExportViewModel(
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+    }
+
+    /** Specific Intent for Instagram Reels. */
+    fun createInstagramReelsIntent(): Intent? {
+        val filePath = (_state.value as? ExportState.Done)?.filePath ?: return null
+        val file = File(filePath)
+        val uri = FileProvider.getUriForFile(application, "${application.packageName}.fileprovider", file)
+
+        return Intent("com.instagram.share.ADD_TO_REEL").apply {
+            type = "video/mp4"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            setPackage("com.instagram.android")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    /** Specific Intent for TikTok. */
+    fun createTikTokIntent(): Intent? {
+        val filePath = (_state.value as? ExportState.Done)?.filePath ?: return null
+        val file = File(filePath)
+        val uri = FileProvider.getUriForFile(application, "${application.packageName}.fileprovider", file)
+
+        return Intent(Intent.ACTION_SEND).apply {
+            type = "video/mp4"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            setPackage("com.zhiliaoapp.musically")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    fun purchasePro(activity: android.app.Activity) {
+        billingManager.purchasePro(activity)
     }
 
     fun cancelExport() {
