@@ -155,11 +155,8 @@ class TranscriptionManager(private val context: Context) {
                 }
             }
             -1L
-        } catch (error: IllegalArgumentException) {
-            Log.w(TAG, "Could not resolve audio duration", error)
-            -1L
-        } catch (error: IllegalStateException) {
-            Log.w(TAG, "Could not resolve audio duration", error)
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not resolve audio duration for $videoUri", error)
             -1L
         } finally {
             extractor.release()
@@ -312,10 +309,8 @@ class TranscriptionManager(private val context: Context) {
                 totalBytesSent += writeBuf.position()
             }
             Log.d(TAG, "Audio extraction complete. Sent $totalBytesSent bytes (~${totalBytesSent / 32000}s at 16kHz)")
-        } catch (error: IllegalArgumentException) {
-            Log.e(TAG, "Audio extraction failed", error)
-        } catch (error: IllegalStateException) {
-            Log.e(TAG, "Audio extraction failed", error)
+        } catch (error: Exception) {
+            Log.e(TAG, "Audio extraction failed for $videoUri", error)
         } finally {
             codec?.runCatching { stop() }
             codec?.release()

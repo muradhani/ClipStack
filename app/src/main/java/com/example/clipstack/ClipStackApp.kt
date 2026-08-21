@@ -4,6 +4,7 @@ import android.app.Application
 import com.example.clipstack.core.renderer.CompositionEngine
 import com.example.clipstack.core.renderer.EditorEngine
 import com.example.clipstack.core.renderer.VideoEngine
+import com.example.clipstack.data.BillingManager
 import com.example.clipstack.data.ProjectRepository
 import com.example.clipstack.data.SettingsRepository
 import com.example.clipstack.feature.export.ExportViewModel
@@ -20,9 +21,10 @@ val appModule = module {
 
     single { ProjectRepository(get()) }
     single { SettingsRepository(get()) }
+    single { BillingManager(androidContext(), get()) }
     factory { ProjectSessionCoordinator(get(), get(), androidApplication().contentResolver) }
 
-    factory { ExportViewModel(androidApplication(), get(), get()) }
+    factory { ExportViewModel(androidApplication(), get(), get(), get()) }
 }
 
 class ClipStackApp : Application() {

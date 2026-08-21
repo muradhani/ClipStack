@@ -89,6 +89,9 @@ class OesRenderer {
      * @param modelMatrix 4x4 matrix for positioning/scaling.
      */
     fun draw(textureId: Int, stMatrix: FloatArray, modelMatrix: FloatArray, colorInfo: VideoColorInfo) {
+        if (modelMatrix[0] == 0f && modelMatrix[5] == 0f) {
+            android.util.Log.w("OesRenderer", "Drawing with likely invalid model matrix: ${modelMatrix.contentToString()}")
+        }
         shader.use()
 
         val uSTMatrix = shader.getUniformLocation("uSTMatrix")

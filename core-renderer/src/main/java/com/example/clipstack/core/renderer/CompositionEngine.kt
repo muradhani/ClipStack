@@ -38,6 +38,9 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
     private var mainRenderer: ClipRenderer? = null
     private var gameplayRenderer: ClipRenderer? = null
     private val subtitleRenderer = SubtitleRenderer()
+    
+    @Volatile
+    private var isPro = false
 
     @Volatile
     private var glReady = false
@@ -107,23 +110,34 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
     }
 
     override fun loadVideo(uri: Uri) {
+        if (mainVideoUri == uri && timeline.mainVideo != null) return
+        
         mainVideoUri = uri
         playbackManager.reset()
         
-        // Pre-extract duration so getDurationMs() is useful immediately
+        // Pre-extract duration
         val extractor = com.example.clipstack.core.media.VideoExtractor(context, uri)
-        val durationUs = extractor.videoFormat
-            ?.takeIf { it.containsKey(android.media.MediaFormat.KEY_DURATION) }
-            ?.getLong(android.media.MediaFormat.KEY_DURATION)
-            ?: 0L
-        val durMs = durationUs / 1000L
+        val format = extractor.videoFormat
+        val durMs = if (format != null) {
+            val durationUs = format.takeIf { it.containsKey(android.media.MediaFormat.KEY_DURATION) }
+                ?.getLong(android.media.MediaFormat.KEY_DURATION)
+                ?: 0L
+            durationUs / 1000L
+        } else {
+            10000L // Fallback to 10s if extraction fails
+        }
         extractor.release()
 
-        updateTimeline(
-            newTimeline = timeline.copy(mainVideo = VideoClip(UUID.randomUUID().toString(), uri, durMs, 0, 0)),
-            requiresRendererPreparation = true,
-            requiresAudioSync = false,
-        )
+        val newTimeline = timeline.copy(mainVideo = VideoClip("main_video_${uri.hashCode()}", uri, durMs, 0, 0))
+        this.timeline = newTimeline
+        
+        // Force preparation if gl is already ready
+        if (glReady) {
+            runOnGLThread {
+                prepareRenderers()
+                renderFrame()
+            }
+        }
     }
 
     override fun reset() {
@@ -152,8 +166,9 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
     }
 
     override fun addGameplayVideo(uri: Uri) {
+        if (timeline.gameplayVideo?.uri == uri) return
         updateTimeline(
-            newTimeline = timeline.copy(gameplayVideo = VideoClip(UUID.randomUUID().toString(), uri, 0, 0, 0)),
+            newTimeline = timeline.copy(gameplayVideo = VideoClip("gameplay_video_${uri.hashCode()}", uri, 0, 0, 0)),
             requiresRendererPreparation = true,
             requiresAudioSync = false,
         )
@@ -418,7 +433,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
             current?.cleanup()
             return null
         }
-        if (current != null && current.clip.id == clip.id) {
+        if (current != null && current.clip.id == clip.id && current.clip.uri == clip.uri) {
             return current
         }
         current?.cleanup()
@@ -495,6 +510,26 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
             subtitleRenderer.render(activeSubtitles, width, height)
         }
         
+        // Watermark for free users
+        if (!isPro && width > 0 && height > 0) {
+            val watermark = listOf(
+                Subtitle(
+                    id = "watermark",
+                    text = "Made with ClipStack",
+                    startTimeMs = 0,
+                    endTimeMs = Long.MAX_VALUE,
+                    color = android.graphics.Color.argb(160, 255, 255, 255),
+                    strokeColor = android.graphics.Color.TRANSPARENT,
+                    fontSize = 40f,
+                    positionX = 0.5f,
+                    positionY = 0.90f,
+                    widthFraction = 0.8f,
+                    heightFraction = 0.06f
+                )
+            )
+            subtitleRenderer.render(watermark, width, height)
+        }
+        
         GLES30.glDisable(GLES30.GL_BLEND)
     }
 
@@ -541,6 +576,10 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
     override fun getTimeline(): Timeline = timeline
 
     override fun getMainVideoUri(): Uri? = mainVideoUri
+
+    override fun setProStatus(isPro: Boolean) {
+        this.isPro = isPro
+    }
 
     override fun getMainTrimRange(): Pair<Float, Float> {
         return playbackManager.getCommittedTrim()
