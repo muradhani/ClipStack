@@ -21,33 +21,50 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 private const val TAG = "GeminiTranscription"
-private const val GEMINI_API_KEY = "AQ.Ab8RN6J-0YW3vs_YL2eJAvSorcmLjmge3ATqQD_egP1HwKAFUg"
-private const val USE_STUB = true // Set to true for testing without API limits
+
+/**
+ * Injected at build time from `local.properties` (`GEMINI_API_KEY`) or the
+ * `GEMINI_API_KEY` environment variable. Never hardcode a key here — the APK is
+ * decompilable and any embedded key is effectively public.
+ *
+ * TODO: route transcription through a backend proxy so the key never ships in
+ * the client at all. A build-time key is a stopgap, not a long-term answer.
+ */
+private val GEMINI_API_KEY: String = BuildConfig.GEMINI_API_KEY
+
+/**
+ * Returns canned segments instead of calling Gemini. Wired to a build config
+ * field that is forced to `false` for release builds, so the stub can never
+ * reach users.
+ */
+private val USE_STUB: Boolean = BuildConfig.USE_TRANSCRIPTION_STUB
 
 class GeminiTranscriptionException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 class GeminiTranscriptionManager(private val context: Context) {
 
-    private val model = GenerativeModel(
-        modelName = "gemini-flash-latest",
-        apiKey = GEMINI_API_KEY,
-        generationConfig = generationConfig {
-            responseMimeType = "application/json"
-            temperature = 0.1f
-        },
-        safetySettings = listOf(
-            SafetySetting(HarmCategory.HARASSMENT, BlockThreshold.NONE),
-            SafetySetting(HarmCategory.HATE_SPEECH, BlockThreshold.NONE),
-            SafetySetting(HarmCategory.SEXUALLY_EXPLICIT, BlockThreshold.NONE),
-            SafetySetting(HarmCategory.DANGEROUS_CONTENT, BlockThreshold.NONE)
-        ),
-        systemInstruction = content {
-            text("You are a professional transcriber. Transcribe the audio exactly as spoken into a JSON array. " +
-                 "Detect the language automatically (e.g. Arabic, English). " +
-                 "If Arabic, maintain the dialect (Ammiya). " +
-                 "Each segment should be 3-7 words. Output ONLY the JSON array.")
-        }
-    )
+    private val model by lazy {
+        GenerativeModel(
+            modelName = "gemini-flash-latest",
+            apiKey = GEMINI_API_KEY,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                temperature = 0.1f
+            },
+            safetySettings = listOf(
+                SafetySetting(HarmCategory.HARASSMENT, BlockThreshold.NONE),
+                SafetySetting(HarmCategory.HATE_SPEECH, BlockThreshold.NONE),
+                SafetySetting(HarmCategory.SEXUALLY_EXPLICIT, BlockThreshold.NONE),
+                SafetySetting(HarmCategory.DANGEROUS_CONTENT, BlockThreshold.NONE)
+            ),
+            systemInstruction = content {
+                text("You are a professional transcriber. Transcribe the audio exactly as spoken into a JSON array. " +
+                     "Detect the language automatically (e.g. Arabic, English). " +
+                     "If Arabic, maintain the dialect (Ammiya). " +
+                     "Each segment should be 3-7 words. Output ONLY the JSON array.")
+            }
+        )
+    }
 
     suspend fun transcribe(
         audioData: List<ByteArray>,
@@ -61,6 +78,14 @@ class GeminiTranscriptionManager(private val context: Context) {
                 TranscriptSegment("للتأكد من عمل الواجهة", 5000, 8000)
             )
         }
+
+        if (GEMINI_API_KEY.isBlank()) {
+            Log.e(TAG, "No Gemini API key configured")
+            throw GeminiTranscriptionException(
+                "Automatic captions are unavailable because no transcription key is configured."
+            )
+        }
+
         val totalBytes = audioData.sumOf { it.size }
         Log.d(TAG, "Audio data collected: $totalBytes bytes")
 

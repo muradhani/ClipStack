@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import java.util.UUID
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "clipstack_projects")
 
@@ -38,7 +39,7 @@ class ProjectRepository(private val context: Context) {
         val trimEnd: Float,
         val bgMusicUri: String?,
         val bgMusicVolume: Float,
-        val subtitles: List<String>,
+        val subtitles: List<Subtitle>,
         val createdAt: Long
     )
 
@@ -85,10 +86,7 @@ class ProjectRepository(private val context: Context) {
                         trimEnd = obj.optDouble("trimEnd", 1.0).toFloat(),
                         bgMusicUri = obj.optString("bgMusicUri", null),
                         bgMusicVolume = obj.optDouble("bgMusicVolume", 0.5).toFloat(),
-                        subtitles = run {
-                            val subs = obj.optJSONArray("subtitles") ?: JSONArray()
-                            (0 until subs.length()).map { subs.getString(it) }
-                        },
+                        subtitles = parseSubtitles(obj.optJSONArray("subtitles")),
                         createdAt = obj.optLong("createdAt", 0L)
                     )
                 } catch (error: JSONException) {
@@ -100,6 +98,70 @@ class ProjectRepository(private val context: Context) {
             Log.e(TAG, "Failed to parse projects JSON, resetting", error)
             emptyList()
         }
+    }
+
+    /**
+     * Reads persisted subtitles. Entries written by older builds were bare text
+     * strings, so those are still accepted and restored with the same defaults
+     * the old restore path applied.
+     */
+    private fun parseSubtitles(array: JSONArray?): List<Subtitle> {
+        if (array == null) return emptyList()
+        val defaults = Subtitle(id = "", text = "", startTimeMs = 0L, endTimeMs = 0L)
+        return (0 until array.length()).mapNotNull { i ->
+            val obj = array.optJSONObject(i)
+            if (obj == null) {
+                // Legacy format: a plain text string with no timing or styling.
+                // Mirror the old `EditorEngine.addSubtitle(text = ...)` defaults
+                // so restored captions stay visible instead of collapsing to a
+                // zero-length (never rendered) range.
+                array.optString(i).takeIf { it.isNotEmpty() }?.let { text ->
+                    defaults.copy(
+                        id = UUID.randomUUID().toString(),
+                        text = text,
+                        startTimeMs = LEGACY_SUBTITLE_START_MS,
+                        endTimeMs = LEGACY_SUBTITLE_END_MS,
+                        positionY = LEGACY_SUBTITLE_POSITION_Y
+                    )
+                }
+            } else {
+                Subtitle(
+                    id = obj.optString("id", UUID.randomUUID().toString()),
+                    text = obj.optString("text", ""),
+                    startTimeMs = obj.optLong("startTimeMs", 0L),
+                    endTimeMs = obj.optLong("endTimeMs", 0L),
+                    color = obj.optInt("color", defaults.color),
+                    strokeColor = obj.optInt("strokeColor", defaults.strokeColor),
+                    shadowColor = obj.optInt("shadowColor", defaults.shadowColor),
+                    fontSize = obj.optDouble("fontSize", defaults.fontSize.toDouble()).toFloat(),
+                    positionX = obj.optDouble("positionX", defaults.positionX.toDouble()).toFloat(),
+                    positionY = obj.optDouble("positionY", defaults.positionY.toDouble()).toFloat(),
+                    widthFraction = obj.optDouble("widthFraction", defaults.widthFraction.toDouble()).toFloat(),
+                    heightFraction = obj.optDouble("heightFraction", defaults.heightFraction.toDouble()).toFloat()
+                )
+            }
+        }
+    }
+
+    private fun serializeSubtitles(subtitles: List<Subtitle>): JSONArray {
+        val array = JSONArray()
+        subtitles.forEach { sub ->
+            array.put(JSONObject().apply {
+                put("id", sub.id)
+                put("text", sub.text)
+                put("startTimeMs", sub.startTimeMs)
+                put("endTimeMs", sub.endTimeMs)
+                put("color", sub.color)
+                put("strokeColor", sub.strokeColor)
+                put("shadowColor", sub.shadowColor)
+                put("fontSize", sub.fontSize.toDouble())
+                put("positionX", sub.positionX.toDouble())
+                put("positionY", sub.positionY.toDouble())
+                put("widthFraction", sub.widthFraction.toDouble())
+                put("heightFraction", sub.heightFraction.toDouble())
+            })
+        }
+        return array
     }
 
     private fun serializeProjects(projects: List<SavedProject>): String {
@@ -117,7 +179,7 @@ class ProjectRepository(private val context: Context) {
                 put("trimEnd", p.trimEnd.toDouble())
                 put("bgMusicUri", p.bgMusicUri ?: JSONObject.NULL)
                 put("bgMusicVolume", p.bgMusicVolume.toDouble())
-                put("subtitles", JSONArray(p.subtitles))
+                put("subtitles", serializeSubtitles(p.subtitles))
                 put("createdAt", p.createdAt)
             })
         }
@@ -126,5 +188,11 @@ class ProjectRepository(private val context: Context) {
 
     companion object {
         private const val TAG = "ProjectRepository"
+
+        // Defaults previously applied by EditorEngine.addSubtitle(text = ...),
+        // used when restoring projects saved before subtitles carried timing.
+        private const val LEGACY_SUBTITLE_START_MS = 0L
+        private const val LEGACY_SUBTITLE_END_MS = 100_000L
+        private const val LEGACY_SUBTITLE_POSITION_Y = 0.75f
     }
 }

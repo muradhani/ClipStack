@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".ClipStackApp"
@@ -45,6 +47,11 @@
         <service
             android:name="com.example.clipstack.feature.editor.TranscriptionService"
             android:foregroundServiceType="dataSync"
+            android:exported="false" />
+
+        <service
+            android:name="com.example.clipstack.feature.export.ExportService"
+            android:foregroundServiceType="mediaProcessing|dataSync"
             android:exported="false" />
     </application>
 

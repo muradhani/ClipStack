@@ -25,6 +25,9 @@ class FakePlaybackController : PlaybackController, PlaybackObserver, PlaybackDia
     var gameplayPresent = false
     var subtitlesPresent = false
 
+    /** Set by [scrubStart], consumed by [scrubEnd] — mirrors `Phase.Scrubbing`. */
+    private var resumeAfterScrub = false
+
     val calls = mutableListOf<String>()
     private val _playbackState = MutableStateFlow(buildState())
     override val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
@@ -59,6 +62,29 @@ class FakePlaybackController : PlaybackController, PlaybackObserver, PlaybackDia
     override fun seekPreviewTo(positionMs: Long) {
         currentPosition = positionMs
         calls += "seekPreviewTo($positionMs)"
+        publish()
+    }
+
+    override fun scrubStart() {
+        // Mirrors PlaybackManager: entering the scrubbing phase halts playback
+        // and remembers whether it should resume when the gesture ends.
+        resumeAfterScrub = playing
+        playing = false
+        calls += "scrubStart"
+        publish()
+    }
+
+    override fun scrubMove(positionMs: Long) {
+        currentPosition = positionMs
+        calls += "scrubMove($positionMs)"
+        publish()
+    }
+
+    override fun scrubEnd(positionMs: Long) {
+        currentPosition = positionMs
+        playing = resumeAfterScrub
+        resumeAfterScrub = false
+        calls += "scrubEnd($positionMs)"
         publish()
     }
 

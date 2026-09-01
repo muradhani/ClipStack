@@ -1,14 +1,29 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.androidApp)
     alias(libs.plugins.kotlinCompose)
 }
+
+/**
+ * Release signing credentials, kept out of source control.
+ * Provide them in `keystore.properties` (gitignored) or as environment
+ * variables on CI. When absent, the release build falls back to unsigned output
+ * so local `assembleRelease` still works.
+ */
+val keystoreProperties: Properties? = rootProject.file("keystore.properties")
+    .takeIf { it.exists() }
+    ?.let { file -> Properties().apply { file.inputStream().use(::load) } }
+
+fun signingValue(key: String, envName: String): String? =
+    keystoreProperties?.getProperty(key) ?: System.getenv(envName)
 
 android {
     namespace = "com.example.clipstack"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.example.clipstack"
+        applicationId = "com.clipstack.app"
         minSdk = 24
         targetSdk = 36
         versionCode = 1
@@ -17,9 +32,38 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        create("release") {
+            val storePath = signingValue("storeFile", "CLIPSTACK_STORE_FILE")
+            val storePass = signingValue("storePassword", "CLIPSTACK_STORE_PASSWORD")
+            val key = signingValue("keyAlias", "CLIPSTACK_KEY_ALIAS")
+            val keyPass = signingValue("keyPassword", "CLIPSTACK_KEY_PASSWORD")
+
+            if (storePath != null && storePass != null && key != null && keyPass != null) {
+                storeFile = rootProject.file(storePath)
+                storePassword = storePass
+                keyAlias = key
+                keyPassword = keyPass
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            // Only attach the signing config once real credentials are present,
+            // otherwise Gradle fails the build on a half-configured config.
+            signingConfig = signingConfigs.getByName("release")
+                .takeIf { it.storeFile != null }
         }
     }
     compileOptions {
@@ -28,6 +72,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     packaging {
         jniLibs {
@@ -68,6 +113,8 @@ dependencies {
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(project(":core-media"))
+    androidTestImplementation(libs.kotlinx.coroutines.core)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

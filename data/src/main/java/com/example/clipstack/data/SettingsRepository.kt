@@ -25,8 +25,20 @@ class SettingsRepository(private val context: Context) {
     private val IS_PRO_USER_KEY = booleanPreferencesKey("is_pro_user")
 
     // Pro User Status
+    /**
+     * Pro entitlement, mirrored from Google Play by `BillingManager`.
+     *
+     * [BuildConfig.ALLOW_PRO_OVERRIDE] is an explicit debug-only escape hatch. It
+     * defaults to `false` so debug builds exercise the same paywall as
+     * production; flip it in `data/build.gradle.kts` to work on Pro features
+     * without a real purchase. It is always `false` in release builds.
+     *
+     * NOTE: this flag is the client-side cache of the entitlement. It is good
+     * enough to gate UI, but it is not tamper-proof on a rooted device. Verifying
+     * the purchase token server-side is the durable fix.
+     */
     val isProUser: Flow<Boolean> = context.settingsStore.data.map { prefs ->
-        BuildConfig.DEBUG || (prefs[IS_PRO_USER_KEY] ?: false)
+        (BuildConfig.DEBUG && BuildConfig.ALLOW_PRO_OVERRIDE) || (prefs[IS_PRO_USER_KEY] ?: false)
     }
 
     suspend fun setProUser(isPro: Boolean) {

@@ -11,19 +11,16 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.clipstack.core.export.TransformerExportTask
 import com.example.clipstack.core.renderer.EditorEngine
 import com.example.clipstack.data.BillingManager
 import com.example.clipstack.data.SettingsRepository
 import com.example.clipstack.domain.ExportConfig
 import kotlinx.coroutines.CoroutineExceptionHandler
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -34,94 +31,118 @@ class ExportViewModel(
     private val billingManager: BillingManager
 ) : AndroidViewModel(application) {
 
-    sealed class ExportState {
-        data object Idle : ExportState()
-        data class Exporting(val progress: Float) : ExportState()
-        data class Done(val filePath: String) : ExportState()
-        data class Error(val message: String) : ExportState()
-    }
-
-    private val _state = MutableStateFlow<ExportState>(ExportState.Idle)
-    val state: StateFlow<ExportState> = _state.asStateFlow()
-
-    private var exportJob: Job? = null
+    /**
+     * Export state is owned by [ExportController] so it survives this ViewModel:
+     * the work runs in [ExportService] and keeps going while the app is
+     * backgrounded.
+     */
+    val state: StateFlow<ExportState> = ExportController.state
 
     fun startExport(resolution: String, fps: Int, quality: String) {
-        if (_state.value is ExportState.Exporting) return
+        // Claim the slot synchronously — building the config below suspends on
+        // DataStore, and a second tap in that window must not start a second export.
+        if (!ExportController.beginSetup()) return
 
         val handler = CoroutineExceptionHandler { _, e ->
-            if (e !is CancellationException) {
-                Log.e(TAG, "Export failed", e)
-                _state.value = ExportState.Error(e.message ?: "Export failed")
-            }
-            exportJob = null
+            Log.e(TAG, "Export setup failed", e)
+            ExportController.publishError(e.message ?: "Export failed")
         }
 
-        exportJob = viewModelScope.launch(handler) {
-            val isPro = settingsRepository.isProUser.first()
-            if (!isPro && (resolution == "1080p" || fps == 60)) {
-                _state.value = ExportState.Error("1080p/60fps is a Pro feature")
-                return@launch
+        viewModelScope.launch(handler) {
+            try {
+                buildAndSubmit(resolution, fps, quality)
+            } catch (cancellation: CancellationException) {
+                // The handler is never invoked for cancellation, so release the
+                // claim here — otherwise the process-wide controller stays in
+                // Exporting and blocks every later export.
+                ExportController.clearIfStranded()
+                throw cancellation
             }
-
-            val mainUri = videoEngine.getMainVideoUri()
-            if (mainUri == null) {
-                _state.value = ExportState.Error("No video loaded")
-                return@launch
-            }
-
-            val (width, height) = run {
-                val (aw, ah) = videoEngine.getOutputAspectRatio()
-                val ratio = aw / ah
-                val longestEdge = if (resolution == "720p") 1280 else 1920
-                if (ratio <= 1f) {
-                    val h = longestEdge
-                    val w = (h * ratio).toInt().let { it - it % 2 }
-                    w to h
-                } else {
-                    val w = longestEdge
-                    val h = (w / ratio).toInt().let { it - it % 2 }
-                    w to h
-                }
-            }
-
-            val bitRate = calculateBitrate(quality, resolution, fps)
-            val timeline = videoEngine.getTimeline()
-            val (trimStart, trimEnd) = videoEngine.getMainTrimRange()
-            val outputDir = File(application.cacheDir, EXPORT_CACHE_DIR).apply { mkdirs() }
-            val outputFile = File(outputDir, "ClipStack_${System.currentTimeMillis()}.mp4")
-
-            _state.value = ExportState.Exporting(0f)
-
-            val hwAccel = settingsRepository.isHardwareAcceleration.first()
-            val config = ExportConfig(
-                width = width,
-                height = height,
-                fps = fps,
-                bitRate = bitRate,
-                timeline = timeline,
-                mainVideoUri = mainUri,
-                musicUri = videoEngine.getBackgroundMusicUri(),
-                mainVolume = 1.0f,
-                gameplayVolume = 1.0f,
-                musicVolume = videoEngine.getBackgroundMusicVolume(),
-                trimStartFrac = trimStart,
-                trimEndFrac = trimEnd,
-                useHardwareAcceleration = hwAccel,
-                isPro = isPro
-            )
-            val task = TransformerExportTask(application, config, outputFile.absolutePath)
-            task.execute { progress ->
-                _state.value = ExportState.Exporting(progress)
-            }
-            _state.value = ExportState.Done(outputFile.absolutePath)
-            exportJob = null
         }
     }
 
-    /** Copy the exported file into the device gallery via MediaStore. */
-    fun saveToGallery(): Boolean = runCatching {
-        val filePath = (_state.value as? ExportState.Done)?.filePath ?: return false
+    private suspend fun buildAndSubmit(resolution: String, fps: Int, quality: String) {
+        val isPro = settingsRepository.isProUser.first()
+        if (!isPro && (resolution == "1080p" || fps == 60)) {
+            ExportController.publishError("1080p/60fps is a Pro feature")
+            return
+        }
+
+        val mainUri = videoEngine.getMainVideoUri()
+        if (mainUri == null) {
+            ExportController.publishError("No video loaded")
+            return
+        }
+
+        val (width, height) = run {
+            val (aw, ah) = videoEngine.getOutputAspectRatio()
+            val ratio = aw / ah
+            val longestEdge = if (resolution == "720p") 1280 else 1920
+            if (ratio <= 1f) {
+                val h = longestEdge
+                val w = (h * ratio).toInt().let { it - it % 2 }
+                w to h
+            } else {
+                val w = longestEdge
+                val h = (w / ratio).toInt().let { it - it % 2 }
+                w to h
+            }
+        }
+
+        val bitRate = calculateBitrate(quality, resolution, fps)
+        val timeline = videoEngine.getTimeline()
+        val (trimStart, trimEnd) = videoEngine.getMainTrimRange()
+        val outputDir = File(application.cacheDir, EXPORT_CACHE_DIR).apply { mkdirs() }
+        val outputFile = File(outputDir, "ClipStack_${System.currentTimeMillis()}.mp4")
+
+        val hwAccel = settingsRepository.isHardwareAcceleration.first()
+        val config = ExportConfig(
+            width = width,
+            height = height,
+            fps = fps,
+            bitRate = bitRate,
+            timeline = timeline,
+            mainVideoUri = mainUri,
+            musicUri = videoEngine.getBackgroundMusicUri(),
+            mainVolume = 1.0f,
+            gameplayVolume = 1.0f,
+            musicVolume = videoEngine.getBackgroundMusicVolume(),
+            trimStartFrac = trimStart,
+            trimEndFrac = trimEnd,
+            useHardwareAcceleration = hwAccel,
+            isPro = isPro
+        )
+
+        ExportController.submit(
+            ExportController.Request(config, outputFile.absolutePath)
+        )
+        // Starting a foreground service can be rejected outright (e.g. the
+        // app was backgrounded first). Surface it instead of leaving the UI
+        // stuck at 0%.
+        runCatching { ExportService.start(application) }
+            .onFailure { error ->
+                Log.e(TAG, "Could not start export service", error)
+                ExportController.publishError("Could not start export")
+            }
+    }
+
+    /**
+     * Copies the exported file into the device gallery via MediaStore.
+     * Runs off the main thread — the copy can be hundreds of megabytes.
+     */
+    fun saveToGallery(onResult: (Boolean) -> Unit) {
+        val filePath = (state.value as? ExportState.Done)?.filePath
+        if (filePath == null) {
+            onResult(false)
+            return
+        }
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) { copyToGallery(filePath) }
+            onResult(saved)
+        }
+    }
+
+    private fun copyToGallery(filePath: String): Boolean = runCatching {
         val sourceFile = File(filePath)
         if (!sourceFile.exists()) return false
 
@@ -162,7 +183,7 @@ class ExportViewModel(
 
     /** Return a share Intent for the exported file. */
     fun createShareIntent(): Intent? {
-        val filePath = (_state.value as? ExportState.Done)?.filePath ?: return null
+        val filePath = (state.value as? ExportState.Done)?.filePath ?: return null
         val file = File(filePath)
         if (!file.exists()) return null
 
@@ -181,8 +202,9 @@ class ExportViewModel(
 
     /** Specific Intent for Instagram Reels. */
     fun createInstagramReelsIntent(): Intent? {
-        val filePath = (_state.value as? ExportState.Done)?.filePath ?: return null
+        val filePath = (state.value as? ExportState.Done)?.filePath ?: return null
         val file = File(filePath)
+        if (!file.exists()) return null
         val uri = FileProvider.getUriForFile(application, "${application.packageName}.fileprovider", file)
 
         return Intent("com.instagram.share.ADD_TO_REEL").apply {
@@ -195,8 +217,9 @@ class ExportViewModel(
 
     /** Specific Intent for TikTok. */
     fun createTikTokIntent(): Intent? {
-        val filePath = (_state.value as? ExportState.Done)?.filePath ?: return null
+        val filePath = (state.value as? ExportState.Done)?.filePath ?: return null
         val file = File(filePath)
+        if (!file.exists()) return null
         val uri = FileProvider.getUriForFile(application, "${application.packageName}.fileprovider", file)
 
         return Intent(Intent.ACTION_SEND).apply {
@@ -212,16 +235,11 @@ class ExportViewModel(
     }
 
     fun cancelExport() {
-        val job = exportJob
-        exportJob = null
-        viewModelScope.launch {
-            job?.cancelAndJoin()
-            _state.value = ExportState.Idle
-        }
+        ExportService.cancel(application)
     }
 
     fun reset() {
-        _state.value = ExportState.Idle
+        ExportController.reset()
     }
 
     companion object {

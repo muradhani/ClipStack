@@ -37,7 +37,7 @@ class ProjectSessionCoordinator(
             editorEngine.setBackgroundMusic(Uri.parse(it))
             editorEngine.setBackgroundMusicVolume(project.bgMusicVolume)
         }
-        project.subtitles.forEach { editorEngine.addSubtitle(text = it) }
+        project.subtitles.forEach { editorEngine.addSubtitle(it) }
 
         return RestoredProject(
             videoUri = restoredVideoUri,
@@ -63,7 +63,7 @@ class ProjectSessionCoordinator(
             trimEnd = trimEnd,
             bgMusicUri = editorEngine.getBackgroundMusicUri()?.toString(),
             bgMusicVolume = editorEngine.getBackgroundMusicVolume(),
-            subtitles = timeline.subtitles.map { it.text },
+            subtitles = timeline.subtitles,
             createdAt = createdAt,
         )
     }

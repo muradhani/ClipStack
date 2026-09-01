@@ -4,13 +4,7 @@ import androidx.lifecycle.ViewModel
 import com.example.clipstack.domain.editor.DragMode
 import com.example.clipstack.domain.editor.TrackType
 import com.example.clipstack.domain.editor.UndoRedoManager
-import com.example.clipstack.domain.usecase.PreviewTimelineUseCase
-import com.example.clipstack.domain.usecase.SeekPlaybackUseCase
-import com.example.clipstack.domain.usecase.SetTrimModeUseCase
-import com.example.clipstack.domain.usecase.TrimInteractionUseCase
-import com.example.clipstack.domain.usecase.TogglePlayPauseUseCase
 import com.example.clipstack.domain.usecase.TrackDragUseCase
-import com.example.clipstack.domain.usecase.UpdateTrimUseCase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -47,12 +41,6 @@ class EditorViewModelTest {
     private fun createViewModel(fake: FakePlaybackController = controller) = EditorViewModel(
         playbackController = fake,
         playbackStateSource = PlaybackStateSource(fake),
-        togglePlayPause = TogglePlayPauseUseCase(fake),
-        seekPlayback = SeekPlaybackUseCase(fake),
-        previewTimeline = PreviewTimelineUseCase(fake),
-        updateTrim = UpdateTrimUseCase(fake),
-        setTrimMode = SetTrimModeUseCase(fake),
-        trimInteraction = TrimInteractionUseCase(fake, UpdateTrimUseCase(fake)),
         trackDrag = TrackDragUseCase(),
         undoRedoManager = UndoRedoManager(),
     )
@@ -71,8 +59,10 @@ class EditorViewModelTest {
     fun `toggle play pause - starts playing when paused`() {
         assertFalse(state.isPlaying)
         viewModel.onIntent(EditorIntent.TogglePlayPause)
-        assertTrue(state.isPlaying)
         assertTrue(controller.playing)
+        // UI state is driven by the playback flow, so let the collector run.
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(state.isPlaying)
     }
 
     @Test
@@ -162,14 +152,16 @@ class EditorViewModelTest {
     }
 
     @Test
-    fun `skip forward uses playFrom when already playing`() {
+    fun `skip forward seeks without interrupting playback`() {
         setStateWithDuration(10_000L)
         viewModel.onIntent(EditorIntent.TogglePlayPause)
         controller.calls.clear()
         controller.currentPosition = 3_000L
         pollOnce()
         viewModel.onIntent(EditorIntent.SkipForward)
-        assertTrue(controller.calls.any { it.startsWith("playFrom(8000)") })
+        // seekTo preserves the Playing phase, so no replay call is needed.
+        assertTrue(controller.calls.any { it.startsWith("seekTo(8000") })
+        assertTrue(controller.playing)
     }
 
     // ── Scrubbing ────────────────────────────────────────────────────
@@ -177,11 +169,14 @@ class EditorViewModelTest {
     @Test
     fun `scrub start pauses playback and marks seeking`() {
         viewModel.onIntent(EditorIntent.TogglePlayPause)
+        testDispatcher.scheduler.runCurrent()
         assertTrue(state.isPlaying)
         viewModel.onIntent(EditorIntent.ScrubStart(0.5f))
         assertTrue(state.isSeeking)
         assertFalse(state.isPlaying)
-        assertTrue(controller.calls.contains("pause"))
+        // Scrubbing halts playback through scrubStart, not an explicit pause().
+        assertTrue(controller.calls.contains("scrubStart"))
+        assertFalse(controller.playing)
     }
 
     @Test

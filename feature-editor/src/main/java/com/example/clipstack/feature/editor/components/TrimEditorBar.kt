@@ -1,6 +1,7 @@
 package com.example.clipstack.feature.editor.components
 
 import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
@@ -24,19 +25,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
-import coil.decode.VideoFrameDecoder
-import coil.request.ImageRequest
-import coil.request.videoFrameMillis
 import com.example.clipstack.common.ui.theme.ClipStackColors
 import com.example.clipstack.common.ui.theme.Violet
 import com.example.clipstack.domain.editor.DragMode
@@ -92,22 +89,40 @@ fun TrimEditorBar(
                 val trackWidth = maxWidth
                 val trackWidthPx = with(LocalDensity.current) { trackWidth.toPx() }
 
-                // Thumbnails background
-                if (videoUri != null) {
+                // Thumbnails background. Waits for a known duration so the strip isn't
+                // decoded once against a zero-length timeline and again for real.
+                if (videoUri != null && state.durationMs > 0) {
+                    val tileCount = 10
+                    val density = LocalDensity.current
+                    val tileWidthPx = with(density) { (trackWidth / tileCount).roundToPx() }
+                    val tileHeightPx = with(density) { 60.dp.roundToPx() }
+                    // Frame i sits at durationMs * i / tileCount, matching the strip layout.
+                    val msPerThumb = (state.durationMs / tileCount).coerceAtLeast(1L)
+
+                    val frames = rememberFilmstripFrames(
+                        videoUri = videoUri,
+                        thumbCount = tileCount,
+                        msPerThumb = msPerThumb,
+                        durationMs = state.durationMs,
+                        tileWidthPx = tileWidthPx,
+                        tileHeightPx = tileHeightPx,
+                        // The trim bar shows every tile at once, so all of them are wanted.
+                        visibleRange = { 0 until tileCount },
+                    )
+
                     Row(modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp))) {
-                        repeat(10) { index ->
-                            val frameMs = (state.durationMs * index / 10)
-                            AsyncImage(
-                                model = ImageRequest.Builder(LocalContext.current)
-                                    .data(videoUri)
-                                    .decoderFactory(VideoFrameDecoder.Factory())
-                                    .videoFrameMillis(frameMs)
-                                    .crossfade(true)
-                                    .build(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.weight(1f).fillMaxHeight()
-                            )
+                        repeat(tileCount) { index ->
+                            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                frames[index]?.let { frame ->
+                                    Image(
+                                        bitmap = frame,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        filterQuality = FilterQuality.Low,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }
                         }
                     }
                 }

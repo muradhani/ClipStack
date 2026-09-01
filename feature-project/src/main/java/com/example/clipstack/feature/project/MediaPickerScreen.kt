@@ -51,14 +51,17 @@ private fun requiredPermission(): String =
 @Composable
 fun MediaPickerScreen(
     onMediaSelected: (MediaItem) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    title: String = "Select Video",
+    showLibrary: Boolean = false
 ) {
     val colors = LocalClipStackColors.current
     val context = LocalContext.current
     val repository = remember { LocalMediaRepository(context) }
     var videos by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var selectedUri by remember { mutableStateOf<Uri?>(null) }
-    var tab by remember { mutableStateOf("gallery") }
+    var tab by remember { mutableStateOf(if (showLibrary) "library" else "gallery") }
+    var hasRequestedPermission by remember { mutableStateOf(false) }
     var hasPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, requiredPermission()) ==
@@ -82,9 +85,10 @@ fun MediaPickerScreen(
         }
     }
 
-    // Request permission on first compose
-    LaunchedEffect(Unit) {
-        if (!hasPermission) {
+    // Request permission the first time the gallery is actually shown
+    LaunchedEffect(tab) {
+        if (tab == "gallery" && !hasPermission && !hasRequestedPermission) {
+            hasRequestedPermission = true
             permissionLauncher.launch(requiredPermission())
         }
     }
@@ -96,18 +100,26 @@ fun MediaPickerScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        BackBar(title = "Select Video", onBack = onBack)
+        BackBar(title = title, onBack = onBack)
 
         // Tabs
         Row(
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (showLibrary) {
+                Pill(label = "Library", active = tab == "library", onClick = { tab = "library" })
+            }
             Pill(label = "Gallery", active = tab == "gallery", onClick = { tab = "gallery" })
             Pill(label = "Camera", active = tab == "camera", onClick = { tab = "camera" })
         }
 
-        if (tab == "gallery") {
+        if (tab == "library") {
+            GameplayLibraryTab(
+                onClipReady = onMediaSelected,
+                modifier = Modifier.weight(1f)
+            )
+        } else if (tab == "gallery") {
             when {
                 !hasPermission -> {
                     // Permission denied state

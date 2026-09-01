@@ -98,14 +98,16 @@ fun ExportScreen(
 
     val animatedProgress by animateFloatAsState(
         targetValue = when (val s = exportState) {
-            is ExportViewModel.ExportState.Exporting -> s.progress.coerceIn(0f, 1f)
+            is ExportState.Exporting -> s.progress.coerceIn(0f, 1f)
             else -> 0f
         },
         animationSpec = spring(dampingRatio = 0.9f, stiffness = 180f),
         label = "export-progress"
     )
 
-    // Reset ViewModel state when leaving the screen
+    // Clear finished/failed state when leaving the screen. ExportController
+    // ignores this while an export is still running, so backgrounding the app
+    // mid-export no longer discards progress.
     DisposableEffect(Unit) { onDispose { viewModel.reset() } }
 
     val qualityPresets = remember(resolution, fps, videoDurationMs) {
@@ -139,7 +141,7 @@ fun ExportScreen(
         }
     ) { innerPadding ->
         when (val state = exportState) {
-            is ExportViewModel.ExportState.Done -> ExportDoneState(
+            is ExportState.Done -> ExportDoneState(
                 modifier = Modifier.padding(innerPadding),
                 onSave = onSaveToGallery,
                 onShare = onShare,
@@ -147,14 +149,14 @@ fun ExportScreen(
                 onInstagram = onInstagram
             )
 
-            is ExportViewModel.ExportState.Error -> ExportErrorState(
+            is ExportState.Error -> ExportErrorState(
                 modifier = Modifier.padding(innerPadding),
                 message = state.message,
                 onRetry = { viewModel.reset() },
                 onUpgrade = { activity -> viewModel.purchasePro(activity) }
             )
 
-            is ExportViewModel.ExportState.Exporting -> ExportingState(
+            is ExportState.Exporting -> ExportingState(
                 modifier = Modifier.padding(innerPadding),
                 progress = animatedProgress,
                 onCancel = { viewModel.cancelExport() }

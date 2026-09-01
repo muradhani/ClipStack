@@ -23,6 +23,7 @@ import com.example.clipstack.feature.editor.AudioScreen
 import com.example.clipstack.feature.editor.AspectRatioScreen
 import com.example.clipstack.feature.editor.TranscriptionScreen
 import com.example.clipstack.feature.editor.SubtitleScreen
+import com.example.clipstack.feature.export.ExportController
 import com.example.clipstack.feature.export.ExportScreen
 import com.example.clipstack.feature.export.ExportViewModel
 import com.example.clipstack.feature.home.HomeScreen
@@ -58,8 +59,14 @@ class MainActivity : ComponentActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        val denied = results.filterValues { !it }.keys
-        if (denied.isNotEmpty()) {
+        val mediaPermissions = setOf(
+            Manifest.permission.READ_MEDIA_VIDEO,
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        )
+        val mediaDenied = results.any { (permission, granted) ->
+            !granted && permission in mediaPermissions
+        }
+        if (mediaDenied) {
             Toast.makeText(this, "Media access denied — video picker may not work", Toast.LENGTH_LONG).show()
         }
     }
@@ -121,6 +128,9 @@ class MainActivity : ComponentActivity() {
                                 currentProjectId = UUID.randomUUID().toString()
                                 isPickingGameplay = false
                                 videoEngine.reset()
+                                // Export state is process-wide, so drop any
+                                // finished export from the previous project.
+                                ExportController.reset()
                                 navController.navigate("picker")
                             },
                             onOpenSettings = { navController.navigate("settings") },
@@ -160,7 +170,9 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             },
-                            onBack = { navController.popBackStack() }
+                            onBack = { navController.popBackStack() },
+                            title = if (isPickingGameplay) "Add Gameplay Video" else "Select Video",
+                            showLibrary = isPickingGameplay
                         )
                     }
                     composable("layout") {
@@ -187,6 +199,9 @@ class MainActivity : ComponentActivity() {
                             },
                             onExport = {
                                 saveCurrentProject()
+                                // Clear a previous run's Done/Error so the export
+                                // screen opens on the options, not a stale result.
+                                ExportController.reset()
                                 navController.navigate("export")
                             },
                             onLayout = { navController.navigate("layout") },
@@ -267,12 +282,13 @@ class MainActivity : ComponentActivity() {
                             onBack = { navController.popBackStack() },
                             videoDurationMs = trimmedDurationMs,
                             onSaveToGallery = {
-                                val saved = exportViewModel.saveToGallery()
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    if (saved) "Saved to gallery" else "Save failed",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                exportViewModel.saveToGallery { saved ->
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        if (saved) "Saved to gallery" else "Save failed",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             },
                             onShare = {
                                 exportViewModel.createShareIntent()?.let { intent ->
@@ -349,12 +365,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestPermissions() {
-        val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(Manifest.permission.READ_MEDIA_VIDEO)
+        val permissions = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            permissions += Manifest.permission.READ_MEDIA_VIDEO
+            // Required for the transcription and export progress notifications.
+            permissions += Manifest.permission.POST_NOTIFICATIONS
         } else {
-            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            permissions += Manifest.permission.READ_EXTERNAL_STORAGE
         }
-        permissionLauncher.launch(permissions)
+        permissionLauncher.launch(permissions.toTypedArray())
     }
 
     private fun saveCurrentProject() {
@@ -367,6 +386,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        videoEngine.release()
+        // The engine is a process-scoped singleton, so a configuration change
+        // (rotation, theme switch) must not tear down its decoders and GL
+        // context — only a genuine teardown of the activity should.
+        if (isFinishing) {
+            videoEngine.release()
+        }
     }
 }
