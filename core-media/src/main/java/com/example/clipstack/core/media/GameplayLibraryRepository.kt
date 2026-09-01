@@ -277,5 +277,6 @@ class GameplayLibraryRepository(
          * catalog bundled in `assets/gameplay_catalog.json`.
          */
         val DEFAULT_CATALOG_URL: String? = null
+        val push: String? = null
     }
 }
