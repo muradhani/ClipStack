@@ -93,6 +93,9 @@ class ExportViewModel(
         val timeline = videoEngine.getTimeline()
         val (trimStart, trimEnd) = videoEngine.getMainTrimRange()
         val outputDir = File(application.cacheDir, EXPORT_CACHE_DIR).apply { mkdirs() }
+        // Exports are full-size videos and nothing else ever deletes them, so a
+        // few dozen runs would silently consume gigabytes of the cache quota.
+        withContext(Dispatchers.IO) { pruneExportCache(outputDir) }
         val outputFile = File(outputDir, "ClipStack_${System.currentTimeMillis()}.mp4")
 
         val hwAccel = settingsRepository.isHardwareAcceleration.first()
@@ -105,7 +108,12 @@ class ExportViewModel(
             mainVideoUri = mainUri,
             musicUri = videoEngine.getBackgroundMusicUri(),
             mainVolume = 1.0f,
-            gameplayVolume = 1.0f,
+            // Muted to match the preview, which hard-mutes the gameplay track in
+            // every layout (CompositionEngine.prepareRenderers passes
+            // isMaster = false, and ClipRenderer sets volume = 0f for it).
+            // Exporting it at 1.0f meant the finished video had gameplay audio
+            // the user never heard while editing.
+            gameplayVolume = 0f,
             musicVolume = videoEngine.getBackgroundMusicVolume(),
             trimStartFrac = trimStart,
             trimEndFrac = trimEnd,
@@ -245,6 +253,23 @@ class ExportViewModel(
     companion object {
         private const val TAG = "ExportViewModel"
         private const val EXPORT_CACHE_DIR = "exports"
+
+        /** How many previous exports to keep on disk before the oldest are dropped. */
+        private const val MAX_CACHED_EXPORTS = 3
+
+        /**
+         * Deletes all but the [MAX_CACHED_EXPORTS] newest exports.
+         *
+         * The most recent ones are kept so the Done screen's Save/Share actions
+         * still work after the user starts another export.
+         */
+        internal fun pruneExportCache(dir: File, keep: Int = MAX_CACHED_EXPORTS) {
+            val files = dir.listFiles { f -> f.isFile && f.extension == "mp4" } ?: return
+            if (files.size <= keep) return
+            files.sortedByDescending { it.lastModified() }
+                .drop(keep)
+                .forEach { stale -> runCatching { stale.delete() } }
+        }
 
         // Base bitrates at 1080p@30fps — scaled by resolution and frame rate
         private const val BASE_BITRATE_GOOD = 5_000_000

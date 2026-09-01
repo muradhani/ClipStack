@@ -23,8 +23,11 @@ dependencies {
     implementation(libs.compose.icons.extended)
     implementation(project(":common-ui"))
     implementation(project(":domain"))
+    implementation(project(":core-media"))
     
     implementation(libs.androidx.core.ktx)
+    implementation(libs.coil.compose)
+    implementation(libs.kotlinx.coroutines.core)
 }
 
 

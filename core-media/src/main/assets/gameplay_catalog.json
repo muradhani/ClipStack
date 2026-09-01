@@ -16,17 +16,33 @@
     "   NOT have licensed GTA / Minecraft / Subway Surfers clips - nobody does.",
     "",
     "B) SELF-HOSTED CATALOG (this file) - used when no API key is configured",
-    "1. Get footage you are allowed to redistribute. Safest sources:",
-    "   - Record it yourself (Android screen recorder) from an open-source game",
-    "     such as Luanti/Minetest (Minecraft-like) or SuperTuxKart (kart racer).",
-    "   - Wikimedia Commons has CC-BY gameplay of open-source games, e.g. search",
-    "     commons.wikimedia.org for 'SuperTuxKart filetype:video'. Those originals",
-    "     are huge (GBs, WebM/VP9) - trim and re-encode them with step 2.",
-    "   - CC0 / royalty-free stock: pexels.com/videos, pixabay.com/videos,",
-    "     mixkit.co/free-stock-video, videvo.net, coverr.co, archive.org.",
+    "1. Get footage you are allowed to redistribute.",
+    "",
+    "   REAL GAMEPLAY - record an open-source game (best option):",
+    "     Luanti, ex-Minetest (https://www.luanti.org/) looks near-identical to",
+    "     Minecraft and is free software, so footage you record is yours to ship.",
+    "     SuperTuxKart (https://supertuxkart.net/) covers kart racing.",
+    "     Play on a desktop, capture with OBS Studio, then re-encode with step 2.",
+    "     On Android you can install either from F-Droid and use the built-in",
+    "     screen recorder instead.",
+    "",
+    "   STOCK FOOTAGE - verified redistributable:",
+    "     - pixabay.com/videos   (best fit; API explicitly allows app embedding)",
+    "     - pexels.com/videos    (attribution required by their API guidelines)",
+    "     - coverr.co            (permissive, but no public API - manual download)",
+    "     - mixkit.co/free-stock-video",
+    "",
+    "   AVOID:",
+    "     - vecteezy.com - its licence bans redistributing content inside a tool",
+    "       or template, which is exactly what this catalog does.",
+    "     - archive.org - licence tags are user-supplied and often wrong.",
+    "     - videvo.net - no longer an independent, verifiable licence source.",
+    "     - any 'no copyright gameplay' site - they have no authority to grant",
+    "       rights to a publisher's game footage.",
+    "",
     "   Do NOT hotlink or redistribute footage of commercial games",
-    "   (Subway Surfers, Minecraft, GTA...) - that is the publisher's IP.",
-    "   Keep the required attribution in the 'credit' / 'license' fields below.",
+    "   (Subway Surfers, Minecraft, GTA...) - that is the publisher's IP, and",
+    "   permission to 'make videos' is not permission to ship them as an app asset.",
     "2. Trim + re-encode to vertical 1080x1920 H.264 + AAC, ~30-60s, e.g.:",
     "   ffmpeg -ss 00:01:00 -i in.webm -t 60 -vf scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920 -c:v libx264 -pix_fmt yuv420p -crf 24 -c:a aac -b:a 128k -movflags +faststart out.mp4",
     "3. Upload out.mp4 + a .jpg thumbnail to storage you control",
@@ -49,7 +65,9 @@
       "height": 720,
       "sizeBytes": 4999379,
       "credit": "Blender Foundation",
-      "license": "CC BY 3.0"
+      "license": "CC BY 3.0",
+      "thumbnailUrl": "https://peach.blender.org/wp-content/uploads/title_anouncement.jpg",
+      "duration": 596
     },
     {
       "id": "sample-sintel-720",
@@ -61,7 +79,9 @@
       "height": 720,
       "sizeBytes": 5242780,
       "credit": "Blender Foundation",
-      "license": "CC BY 3.0"
+      "license": "CC BY 3.0",
+      "thumbnailUrl": "https://www.sintel.org/images/poster.jpg",
+      "duration": 888
     },
     {
       "id": "sample-jellyfish-720",
@@ -73,7 +93,9 @@
       "height": 720,
       "sizeBytes": 5241877,
       "credit": "test-videos.co.uk",
-      "license": "Free to use"
+      "license": "Free to use",
+      "duration": 60,
+      "thumbnailUrl": "https://www.archive.org/details/jellyfish?tab=about"
     }
   ]
 }

@@ -30,6 +30,8 @@ val appModule = module {
 class ClipStackApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        // Installed first so failures during startup are captured too.
+        CrashReporter.install(this)
         startKoin {
             androidContext(this@ClipStackApp)
             modules(appModule)

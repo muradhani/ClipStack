@@ -69,9 +69,15 @@ class TransformerExportTask(
             .build()
 
         // 1. Calculate Trim
-        val totalDurationUs = getVideoDurationUs(mainUri)
-        val trimStartUs = (config.trimStartFrac * totalDurationUs).toLong()
-        val trimEndUs = (config.trimEndFrac * totalDurationUs).toLong()
+        // Reading metadata opens the file, which must not happen on the main
+        // thread that Transformer requires the rest of this method to run on.
+        val totalDurationUs = withContext(Dispatchers.IO) { getVideoDurationUs(mainUri) }
+        // A failed metadata read returns 0; clipping to 0..0 would export an
+        // empty file, so fall back to the untrimmed video.
+        val hasDuration = totalDurationUs > 0L
+        val trimStartUs = if (hasDuration) (config.trimStartFrac * totalDurationUs).toLong() else 0L
+        val trimEndUs = if (hasDuration) (config.trimEndFrac * totalDurationUs).toLong() else 0L
+        val isTrimmed = hasDuration && trimEndUs > trimStartUs
 
         // 2. Build Main Sequence
         val mainEffects = mutableListOf<Effect>()
@@ -81,12 +87,16 @@ class TransformerExportTask(
         
         val mainItem = MediaItem.Builder()
             .setUri(mainUri)
-            .setClippingConfiguration(
-                MediaItem.ClippingConfiguration.Builder()
-                    .setStartPositionUs(trimStartUs)
-                    .setEndPositionUs(trimEndUs)
-                    .build()
-            )
+            .apply {
+                if (isTrimmed) {
+                    setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionUs(trimStartUs)
+                            .setEndPositionUs(trimEndUs)
+                            .build()
+                    )
+                }
+            }
             .build()
             
         val mainEditedItem = EditedMediaItem.Builder(mainItem)
@@ -104,10 +114,16 @@ class TransformerExportTask(
             .build()
         
         val sequences = mutableListOf<EditedMediaItemSequence>()
-        sequences.add(EditedMediaItemSequence(mainEditedItem))
+        // The main video is the only non-looping sequence, which makes it the
+        // one that decides the export duration.
+        sequences.add(EditedMediaItemSequence.Builder(mainEditedItem).build())
 
         // 3. Gameplay Sequence
-        if (gpUri != null) {
+        // Skipped entirely in FULL_SCREEN: the gameplay track is neither visible
+        // (it sits behind the full-bleed main video) nor audible (the preview
+        // hard-mutes gameplay in every layout, and the export now matches), so
+        // including it would decode a whole second video for nothing.
+        if (gpUri != null && timeline.layout != LayoutType.FULL_SCREEN) {
             val gpEffects = mutableListOf<Effect>()
             applyLayoutEffects(gpEffects, timeline.layout, isMain = false)
 
@@ -125,18 +141,26 @@ class TransformerExportTask(
                     )
                 )
                 .build()
-            sequences.add(EditedMediaItemSequence(gpEditedItem))
+            // Looping keeps a short gameplay clip covering the whole video, and
+            // stops a long one from padding the export with dead frames.
+            sequences.add(
+                EditedMediaItemSequence.Builder(gpEditedItem)
+                    .setIsLooping(true)
+                    .build()
+            )
         }
 
         // 4. Music Sequence
-        if (musicUri != null) {
+        // Skipped when muted: setRemoveVideo(true) + setRemoveAudio(true) trips
+        // EditedMediaItem's "Audio and video cannot both be removed" check and
+        // fails the whole export. A silent track adds nothing anyway.
+        if (musicUri != null && config.musicVolume > 0f) {
             val musicItem = MediaItem.fromUri(musicUri)
             val musicEditedItem = EditedMediaItem.Builder(musicItem)
                 .setRemoveVideo(true)
-                .setRemoveAudio(config.musicVolume == 0f)
                 .setEffects(
                     Effects(
-                        if (config.musicVolume > 0f && config.musicVolume != 1f) {
+                        if (config.musicVolume != 1f) {
                             ImmutableList.of(createAudioProcessor(config.musicVolume))
                         } else {
                             ImmutableList.of()
@@ -145,7 +169,13 @@ class TransformerExportTask(
                     )
                 )
                 .build()
-            sequences.add(EditedMediaItemSequence(musicEditedItem))
+            // Without looping, a track longer than the video would stretch the
+            // export to the length of the song.
+            sequences.add(
+                EditedMediaItemSequence.Builder(musicEditedItem)
+                    .setIsLooping(true)
+                    .build()
+            )
         }
 
         // 5. Global Effects (Resolution + FPS + Subtitles + Watermark)
@@ -163,10 +193,18 @@ class TransformerExportTask(
         // Apply requested frame rate
         compositionEffects.add(FrameDropEffect.createDefaultFrameDropEffect(config.fps.toFloat()))
 
+        // Subtitle timings are absolute positions in the source video, but
+        // clipping re-bases the composition timeline to zero, so they have to be
+        // shifted by the trim offset or every caption lands late.
+        val trimStartMs = trimStartUs / 1000L
+        val trimEndMs = if (isTrimmed) trimEndUs / 1000L else Long.MAX_VALUE
+        val shiftedSubtitles = timeline.subtitles.mapNotNull { it.shiftedInto(trimStartMs, trimEndMs) }
+
+        // The watermark spans the whole output, so it is added after shifting.
         val subtitles = if (config.isPro) {
-            timeline.subtitles
+            shiftedSubtitles
         } else {
-            timeline.subtitles + getWatermark()
+            shiftedSubtitles + getWatermark()
         }
 
         if (subtitles.isNotEmpty()) {
@@ -222,12 +260,15 @@ class TransformerExportTask(
     }
 
     private fun applyLayoutEffects(effects: MutableList<Effect>, layout: LayoutType, isMain: Boolean) {
-        effects.add(MatrixTransformation { presentationTimeUs ->
+        // FULL_SCREEN needs no transform: the main video fills the frame and the
+        // gameplay sequence is not part of the composition at all.
+        if (layout == LayoutType.FULL_SCREEN) return
+        if (layout == LayoutType.PICTURE_IN_PICTURE && isMain) return
+
+        effects.add(MatrixTransformation { _ ->
             val matrix = android.graphics.Matrix()
             when (layout) {
-                LayoutType.FULL_SCREEN -> {
-                    if (!isMain) matrix.postScale(0f, 0f)
-                }
+                LayoutType.FULL_SCREEN -> Unit
                 LayoutType.TOP_BOTTOM -> {
                     matrix.postScale(1f, 0.5f)
                     val translateY = if (isMain) 0.5f else -0.5f
@@ -239,10 +280,8 @@ class TransformerExportTask(
                     matrix.postTranslate(translateX, 0f)
                 }
                 LayoutType.PICTURE_IN_PICTURE -> {
-                    if (!isMain) {
-                        matrix.postScale(0.3f, 0.3f)
-                        matrix.postTranslate(0.6f, -0.6f)
-                    }
+                    matrix.postScale(0.3f, 0.3f)
+                    matrix.postTranslate(0.6f, -0.6f)
                 }
             }
             matrix
@@ -327,4 +366,46 @@ class TransformerExportTask(
             retriever.release()
         }
     }
+
+    private companion object {
+        /**
+         * Rebases a subtitle onto the trimmed timeline.
+         *
+         * Returns null when the subtitle falls entirely outside the kept range,
+         * so captions belonging to cut-away footage do not reappear at the start
+         * of the export.
+         */
+        fun Subtitle.shiftedInto(trimStartMs: Long, trimEndMs: Long): Subtitle? =
+            shiftSubtitleIntoTrim(this, trimStartMs, trimEndMs)
+    }
+}
+
+/**
+ * Rebases [subtitle] from source-video time onto the trimmed export timeline.
+ *
+ * Clipping re-bases the composition timeline to zero, while subtitle timings are
+ * absolute positions in the source, so every caption has to move back by the
+ * trim offset. Returns null when the subtitle lies entirely outside the kept
+ * range.
+ */
+internal fun shiftSubtitleIntoTrim(
+    subtitle: Subtitle,
+    trimStartMs: Long,
+    trimEndMs: Long
+): Subtitle? {
+    if (subtitle.endTimeMs <= trimStartMs) return null
+    if (trimEndMs != Long.MAX_VALUE && subtitle.startTimeMs >= trimEndMs) return null
+
+    val newStart = (subtitle.startTimeMs - trimStartMs).coerceAtLeast(0L)
+    val newEnd = if (subtitle.endTimeMs == Long.MAX_VALUE) {
+        Long.MAX_VALUE
+    } else {
+        val clamped = if (trimEndMs == Long.MAX_VALUE) {
+            subtitle.endTimeMs
+        } else {
+            minOf(subtitle.endTimeMs, trimEndMs)
+        }
+        (clamped - trimStartMs).coerceAtLeast(0L)
+    }
+    return subtitle.copy(startTimeMs = newStart, endTimeMs = newEnd)
 }

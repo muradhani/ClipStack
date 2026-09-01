@@ -89,6 +89,7 @@ dependencies {
     implementation(project(":feature-project"))
     implementation(project(":core-renderer"))
     implementation(project(":core-export"))
+    implementation(project(":core-media"))
     implementation(project(":common-ui"))
     implementation(project(":domain"))
     implementation(project(":data"))

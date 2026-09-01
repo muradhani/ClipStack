@@ -180,17 +180,26 @@ class PixabayVideoSource(
         private val PREFERRED_VARIANTS = listOf("large", "medium", "small", "tiny")
 
         /**
-         * Search presets surfaced as category chips. These deliberately avoid
-         * copyrighted titles - Pixabay hosts generic gameplay-style and
-         * "satisfying" footage, not licensed GTA/Minecraft/Subway Surfers clips.
+         * Search presets surfaced as category chips.
+         *
+         * These are tuned to what Pixabay's catalogue actually holds in volume:
+         * "satisfying"-genre and abstract loops. Literal gameplay queries such as
+         * "video game" or "parkour" were removed because they return footage of
+         * people holding controllers rather than a usable gameplay screen.
+         *
+         * Pixabay hosts no licensed GTA/Minecraft/Subway Surfers footage, and no
+         * free source legally may. For genuine gameplay, record an open-source
+         * game you are allowed to redistribute (Luanti, SuperTuxKart) and add it
+         * to `gameplay_catalog.json`, or let users pick their own via Gallery.
          */
         val PRESETS: List<Pair<String, String>> = listOf(
-            "Gaming" to "video game",
-            "Parkour" to "parkour running",
-            "Racing" to "racing car pov",
             "Satisfying" to "satisfying loop",
+            "Paint & Ink" to "ink water paint mixing",
+            "Kinetic Sand" to "kinetic sand cutting",
+            "Driving POV" to "driving pov road",
             "Neon" to "neon abstract loop",
-            "Nature" to "aerial nature"
+            "Particles" to "particle motion background",
+            "Nature" to "aerial nature drone"
         )
     }
 }

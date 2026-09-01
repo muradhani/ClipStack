@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.clipstack.common.ui.theme.*
+import com.example.clipstack.domain.GameplayClip
 
 data class RecentProjectItem(
     val id: String,
@@ -42,6 +43,7 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     recentProjects: List<RecentProjectItem> = emptyList(),
     onOpenProject: (String) -> Unit = {},
+    onGameplayClipSelected: (GameplayClip) -> Unit = {},
 ) {
     val colors = LocalClipStackColors.current
 
@@ -204,6 +206,12 @@ fun HomeScreen(
                     }
                 }
             }
+
+            // Gameplay Library Templates
+            GameplayLibraryTemplates(
+                colors = colors,
+                onClipSelected = onGameplayClipSelected
+            )
 
             // Recent Projects
             Column {

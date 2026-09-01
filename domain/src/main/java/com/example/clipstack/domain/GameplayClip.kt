@@ -22,4 +22,8 @@ data class GameplayClip(
     /** Stable on-disk name derived from the id, so a clip is only downloaded once. */
     val fileName: String
         get() = "${id.replace(Regex("[^A-Za-z0-9_-]"), "_")}.mp4"
+    
+    /** Duration in seconds. */
+    val duration: Int
+        get() = (durationMs / 1000).toInt()
 }

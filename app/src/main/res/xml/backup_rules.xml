@@ -1,13 +1,39 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Auto Backup rules for API 30 and below (`android:fullBackupContent`).
+  API 31+ uses data_extraction_rules.xml instead.
+
+  This is an ALLOW-LIST, not a deny-list, and that is deliberate.
+
+  Auto Backup would otherwise take everything under filesDir, and filesDir is
+  where TranscriptionManager extracts Vosk speech models
+  (`File(context.filesDir, language.modelDir)`). Those range from ~39 MB
+  (vosk-model-small-fr-0.22) to ~318 MB (vosk-model-ar-mgb2-0.4), and two of
+  them are downloaded automatically just for language detection. Auto Backup
+  has a 25 MB per-app quota and silently stops backing the app up *entirely*
+  once it is exceeded, so a single transcription would cost the user their
+  projects. `path` does not support wildcards, so excluding the seven model
+  directories by name would silently break the moment an eighth is added.
+
+  Only one file is actually worth preserving:
+
+   - `datastore/clipstack_projects.preferences_pb` - the user's projects and
+     edits. Losing these on device change is exactly what backup exists to
+     prevent, and it is small (JSON-encoded metadata, no media).
+
+  Everything else is intentionally left out:
+
+   - `datastore/clipstack_settings.preferences_pb` caches the Pro entitlement.
+     Restoring it under a different Google account would hand out Pro for free;
+     BillingManager.restorePurchases() re-derives it from Play, which is the
+     only trustworthy source.
+   - Vosk models and `gameplay` clips are re-downloadable, and are what would
+     blow the quota.
+   - `crashes` is local diagnostic output with no restore value.
+
+  The app uses no SharedPreferences, so restricting this to domain="file"
+  loses nothing.
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <include domain="file" path="datastore/clipstack_projects.preferences_pb" />
 </full-backup-content>

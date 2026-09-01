@@ -1,5 +1,7 @@
 package com.example.clipstack.feature.settings
 
+import android.os.Build
+import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -40,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,9 +62,16 @@ fun SettingsScreen(
     notificationsEnabled: Boolean = true,
     onNotificationsChanged: (Boolean) -> Unit = {},
     isPro: Boolean = false,
-    onUpgrade: (android.app.Activity) -> Unit = {}
+    onUpgrade: (android.app.Activity) -> Unit = {},
+    /**
+     * Localized Pro price straight from Play (e.g. "US$4.99", "‏٤٩٫٩٩ ج.م.‏").
+     * Null until the billing connection resolves, or when Play is unavailable.
+     */
+    proPrice: String? = null
 ) {
     val colors = LocalClipStackColors.current
+    val appVersion = rememberAppVersion()
+    val context = LocalContext.current
 
     Column(
         modifier = Modifier
@@ -85,7 +95,7 @@ fun SettingsScreen(
         ) {
             Spacer(modifier = Modifier.height(4.dp))
             if (!isPro) {
-                ProCard(onClick = { onUpgrade(it) })
+                ProCard(proPrice = proPrice, onClick = { onUpgrade(it) })
             } else {
                 ProStatusCard()
             }
@@ -117,8 +127,7 @@ fun SettingsScreen(
                 SettingsRow(
                     icon = { GpuIcon(tint = colors.tx) },
                     title = "GPU Encoder",
-                    value = "MediaCodec (H.264)",
-                    trailing = { ChevronIndicator(color = colors.mu) }
+                    value = "MediaCodec (H.264)"
                 )
             }
 
@@ -126,14 +135,12 @@ fun SettingsScreen(
                 SettingsRow(
                     icon = { FolderIcon(tint = colors.tx) },
                     title = "Export Location",
-                    value = "Downloads / ClipStack",
-                    trailing = { ChevronIndicator(color = colors.mu) }
+                    value = EXPORT_LOCATION
                 )
                 SettingsRow(
                     icon = { FileIcon(tint = colors.tx) },
                     title = "Default Format",
-                    value = "MP4 (H.264 / AAC)",
-                    trailing = { ChevronIndicator(color = colors.mu) }
+                    value = "MP4 (H.264 / AAC)"
                 )
             }
 
@@ -141,8 +148,7 @@ fun SettingsScreen(
                 SettingsRow(
                     icon = { GlobeIcon(tint = colors.tx) },
                     title = "Language",
-                    value = "English (United States)",
-                    trailing = { ChevronIndicator(color = colors.mu) }
+                    value = "English (United States)"
                 )
                 SettingsRow(
                     icon = { BellIcon(tint = colors.tx) },
@@ -160,8 +166,13 @@ fun SettingsScreen(
                 SettingsRow(
                     icon = { InfoIcon(tint = colors.tx) },
                     title = "ClipStack",
-                    value = "Version 2.4.1 · Build 241",
-                    trailing = { ChevronIndicator(color = colors.mu) }
+                    value = appVersion
+                )
+                SettingsRow(
+                    icon = { ShieldIcon(tint = colors.tx) },
+                    title = "Privacy Policy",
+                    onClick = { openPrivacyPolicy(context) },
+                    trailing = { ChevronIndicator(tint = colors.mu) }
                 )
             }
 
@@ -171,7 +182,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun ProCard(onClick: (android.app.Activity) -> Unit) {
+private fun ProCard(proPrice: String?, onClick: (android.app.Activity) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     Box(
         modifier = Modifier
@@ -233,7 +244,10 @@ private fun ProCard(onClick: (android.app.Activity) -> Unit) {
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Text(
-                    text = "\$4.99/mo",
+                    // Play returns the price already formatted for the user's
+                    // country and currency; a hardcoded "$4.99" would be wrong
+                    // everywhere outside the US and misstates the charge.
+                    text = proPrice ?: "Upgrade",
                     color = Color(0xFF09101E),
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold
@@ -291,7 +305,8 @@ private fun SettingsRow(
     title: String,
     modifier: Modifier = Modifier,
     value: String? = null,
-    trailing: @Composable () -> Unit
+    onClick: (() -> Unit)? = null,
+    trailing: @Composable () -> Unit = {}
 ) {
     val colors = LocalClipStackColors.current
 
@@ -300,6 +315,8 @@ private fun SettingsRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(colors.s1)
+            // Applied after clip so the ripple is clipped to the rounded corners.
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 14.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -408,22 +425,6 @@ private fun ClipStackSwitch(
                 .offset(x = if (checked) 20.dp else 0.dp)
                 .clip(CircleShape)
                 .background(Color.White)
-        )
-    }
-}
-
-@Composable
-private fun ChevronIndicator(color: Color) {
-    Canvas(modifier = Modifier.size(14.dp)) {
-        val path = Path().apply {
-            moveTo(size.width * 0.28f, size.height * 0.18f)
-            lineTo(size.width * 0.70f, size.height * 0.50f)
-            lineTo(size.width * 0.28f, size.height * 0.82f)
-        }
-        drawPath(
-            path = path,
-            color = color,
-            style = Stroke(width = size.minDimension * 0.12f, cap = StrokeCap.Round)
         )
     }
 }
@@ -662,5 +663,131 @@ private fun InfoIcon(tint: Color) {
             strokeWidth = size.minDimension * 0.10f,
             cap = StrokeCap.Round
         )
+    }
+}
+
+@Composable
+private fun ShieldIcon(tint: Color) {
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = size.minDimension * 0.10f
+        val shield = Path().apply {
+            moveTo(w * 0.5f, h * 0.08f)
+            lineTo(w * 0.88f, h * 0.24f)
+            lineTo(w * 0.88f, h * 0.52f)
+            // Tapers to a point at the bottom, the usual shield silhouette.
+            cubicTo(w * 0.88f, h * 0.76f, w * 0.70f, h * 0.88f, w * 0.5f, h * 0.94f)
+            cubicTo(w * 0.30f, h * 0.88f, w * 0.12f, h * 0.76f, w * 0.12f, h * 0.52f)
+            lineTo(w * 0.12f, h * 0.24f)
+            close()
+        }
+        drawPath(path = shield, color = tint, style = Stroke(width = stroke))
+        // Check mark inside.
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.34f, h * 0.50f),
+            end = Offset(w * 0.46f, h * 0.62f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.46f, h * 0.62f),
+            end = Offset(w * 0.68f, h * 0.38f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+@Composable
+private fun ChevronIndicator(tint: Color) {
+    Canvas(modifier = Modifier.size(14.dp)) {
+        val stroke = size.minDimension * 0.14f
+        drawLine(
+            color = tint,
+            start = Offset(size.width * 0.38f, size.height * 0.24f),
+            end = Offset(size.width * 0.66f, size.height * 0.50f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = tint,
+            start = Offset(size.width * 0.66f, size.height * 0.50f),
+            end = Offset(size.width * 0.38f, size.height * 0.76f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+/**
+ * Public URL of the policy kept in `docs/privacy-policy.md`.
+ *
+ * ⚠️ MUST BE UPDATED BEFORE RELEASE. As of writing, `muradhani/ClipStack` is a
+ * private repository, so this URL returns 404 to anyone who is not signed in.
+ * Google Play requires a privacy policy URL that is publicly reachable without
+ * authentication, and the in-app link is expected to match the store listing.
+ *
+ * Pick whichever is easiest:
+ *  - make the repository public (this URL then works as-is),
+ *  - enable GitHub Pages and point this at the rendered page,
+ *  - publish the markdown as a public Gist, or
+ *  - host it anywhere else you control.
+ */
+private const val PRIVACY_POLICY_URL =
+    "https://github.com/muradhani/ClipStack/blob/master/docs/privacy-policy.md"
+
+/**
+ * Opens the policy in a browser. Wrapped because a device with no browser (or a
+ * restricted work profile) throws ActivityNotFoundException, and losing the
+ * whole settings screen over a dead link would be worse than the dead link.
+ */
+private fun openPrivacyPolicy(context: android.content.Context) {
+    val intent = android.content.Intent(
+        android.content.Intent.ACTION_VIEW,
+        android.net.Uri.parse(PRIVACY_POLICY_URL)
+    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        context.startActivity(intent)
+    } catch (error: android.content.ActivityNotFoundException) {
+        Toast.makeText(context, "No browser available to open the policy.", Toast.LENGTH_SHORT)
+            .show()
+    }
+}
+
+/**
+ * Where `ExportViewModel.saveToGallery` actually writes finished videos, kept in
+ * sync with the `Environment.DIRECTORY_MOVIES + "/ClipStack"` relative path it
+ * uses. The row previously claimed "Downloads / ClipStack", which was simply
+ * wrong.
+ *
+ * Note this deliberately does not read `SettingsRepository.exportLocation`:
+ * nothing writes that preference and the export path is hardcoded, so surfacing
+ * it would just be a different inaccuracy.
+ */
+private const val EXPORT_LOCATION = "Movies / ClipStack"
+
+/**
+ * The real installed version, read from the package manager.
+ *
+ * This used to be a hardcoded "Version 2.4.1 · Build 241" that matched no build
+ * that has ever shipped, which makes bug reports impossible to place.
+ */
+@Composable
+private fun rememberAppVersion(): String {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            "Version ${info.versionName} · Build $code"
+        }.getOrDefault("")
     }
 }

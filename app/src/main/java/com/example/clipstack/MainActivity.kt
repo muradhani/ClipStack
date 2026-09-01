@@ -10,9 +10,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.core.net.toUri
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -32,9 +35,12 @@ import com.example.clipstack.feature.project.LayoutSelectionScreen
 import com.example.clipstack.feature.project.MediaPickerScreen
 import com.example.clipstack.feature.settings.SettingsScreen
 import com.example.clipstack.domain.LayoutType
+import com.example.clipstack.domain.GameplayClip
 import com.example.clipstack.data.ProjectRepository
 import com.example.clipstack.data.SettingsRepository
 import com.example.clipstack.data.BillingManager
+import com.example.clipstack.core.media.GameplayLibraryRepository
+import com.example.clipstack.core.media.ClipDownload
 import org.koin.android.ext.android.inject
 
 import android.Manifest
@@ -54,6 +60,12 @@ class MainActivity : ComponentActivity() {
     private val projectRepository: ProjectRepository by inject()
     private val settingsRepository: SettingsRepository by inject()
     private val projectSessionCoordinator: ProjectSessionCoordinator by inject()
+
+    /**
+     * Identifies the project row that the current editing session writes to.
+     * Restored across process death so a low-memory kill does not orphan the
+     * user's work under a brand new id.
+     */
     private var currentProjectId: String = UUID.randomUUID().toString()
 
     private val permissionLauncher = registerForActivityResult(
@@ -80,6 +92,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        savedInstanceState?.getString(KEY_PROJECT_ID)?.let { currentProjectId = it }
         enableEdgeToEdge()
         requestPermissions()
 
@@ -102,13 +115,15 @@ class MainActivity : ComponentActivity() {
             ClipStackTheme(darkTheme = isDark) {
                 val navController = rememberNavController()
                 // Tracks whether the picker is being opened for a gameplay video
-                var isPickingGameplay by remember { mutableStateOf(false) }
+                var isPickingGameplay by rememberSaveable { mutableStateOf(false) }
                 // Track the current main video URI for transcription
-                var currentVideoUri by remember { mutableStateOf<Uri?>(null) }
+                var currentVideoUri by rememberSaveable(stateSaver = UriSaver) {
+                    mutableStateOf<Uri?>(null)
+                }
                 // Loading overlay for project restore
                 var isLoadingProject by remember { mutableStateOf(false) }
                 // Display name of the main video file
-                var videoFileName by remember { mutableStateOf("Project.mp4") }
+                var videoFileName by rememberSaveable { mutableStateOf("Project.mp4") }
 
                 NavHost(navController = navController, startDestination = "splash") {
                     composable("splash") {
@@ -150,6 +165,24 @@ class MainActivity : ComponentActivity() {
                                 videoFileName = restored.videoFileName
                                 isLoadingProject = false
                                 navController.navigate("editor") { popUpTo("home") }
+                            },
+                            onGameplayClipSelected = { clip ->
+                                lifecycleScope.launch(Dispatchers.Main) {
+                                    try {
+                                        val repository = GameplayLibraryRepository(this@MainActivity)
+                                        repository.download(clip).collect { result ->
+                                            when (result) {
+                                                is ClipDownload.Complete -> {
+                                                    videoEngine.addGameplayVideo(result.media.uri)
+                                                    navController.navigate("layout")
+                                                }
+                                                else -> {} // Progress updates
+                                            }
+                                        }
+                                    } catch (e: Exception) {
+                                        Toast.makeText(this@MainActivity, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
                             }
                         )
                     }
@@ -323,6 +356,17 @@ class MainActivity : ComponentActivity() {
                         val isPro by settingsRepository.isProUser
                             .collectAsState(initial = false)
                         val billingManager: BillingManager by inject()
+                        val proPrice by billingManager.proPrice.collectAsState()
+                        val billingError by billingManager.billingError.collectAsState()
+
+                        // Without this a failed or rejected purchase is silent and
+                        // the user just taps Upgrade again.
+                        LaunchedEffect(billingError) {
+                            billingError?.let { message ->
+                                Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                                billingManager.clearError()
+                            }
+                        }
 
                         SettingsScreen(
                             onBack = { navController.popBackStack() },
@@ -342,7 +386,8 @@ class MainActivity : ComponentActivity() {
                             isPro = isPro,
                             onUpgrade = { activity ->
                                 billingManager.purchasePro(activity)
-                            }
+                            },
+                            proPrice = proPrice
                         )
                     }
                 }
@@ -384,6 +429,18 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) { projectRepository.saveProject(saved) }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_PROJECT_ID, currentProjectId)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // The process can be killed at any point after this without another
+        // callback, so persist whatever the user has edited so far.
+        if (!isFinishing) saveCurrentProject()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         // The engine is a process-scoped singleton, so a configuration change
@@ -393,4 +450,14 @@ class MainActivity : ComponentActivity() {
             videoEngine.release()
         }
     }
+
+    private companion object {
+        const val KEY_PROJECT_ID = "clipstack.currentProjectId"
+    }
 }
+
+/** Persists a [Uri] across process death as its string form. */
+private val UriSaver: Saver<Uri?, String> = Saver(
+    save = { it?.toString() },
+    restore = { it.toUri() }
+)

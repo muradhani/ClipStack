@@ -32,6 +32,8 @@ dependencies {
     implementation(libs.koin.compose)
     implementation(libs.androidx.media3.transformer)
     implementation(libs.androidx.media3.common)
+
+    testImplementation(libs.junit)
 }
 
 
