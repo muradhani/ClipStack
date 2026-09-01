@@ -171,6 +171,10 @@ class ExportService : Service() {
 
     private fun stopForegroundCompat() {
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        runCatching {
+            notificationManager().cancel(NOTIFICATION_ID)
+            notificationManager().cancel(TERMINAL_NOTIFICATION_ID)
+        }
     }
 
     private fun createNotificationChannel() {

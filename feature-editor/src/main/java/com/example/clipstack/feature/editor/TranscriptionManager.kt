@@ -50,30 +50,26 @@ sealed class TranscriptionState {
 }
 
 enum class TranscriptLanguage(val label: String, val modelDir: String, val modelUrl: String) {
-    AUTO("Auto-detect", "", ""),
-    ARABIC("العربية (Arabic)", "vosk-model-ar-mgb2-0.4",
-        "https://alphacephei.com/vosk/models/vosk-model-ar-mgb2-0.4.zip"),
     ENGLISH("English", "vosk-model-en-us-0.22-lgraph",
         "https://alphacephei.com/vosk/models/vosk-model-en-us-0.22-lgraph.zip"),
-    FRENCH("Français", "vosk-model-small-fr-0.22",
+}
+
+/**
+ * Languages available to Pro users only (coming soon).
+ */
+enum class ProTranscriptLanguage(val label: String, val modelDir: String, val modelUrl: String) {
+    ARABIC("العربية (Arabic - Pro)", "vosk-model-ar-mgb2-0.4",
+        "https://alphacephei.com/vosk/models/vosk-model-ar-mgb2-0.4.zip"),
+    FRENCH("Français (Pro)", "vosk-model-small-fr-0.22",
         "https://alphacephei.com/vosk/models/vosk-model-small-fr-0.22.zip"),
-    SPANISH("Español", "vosk-model-small-es-0.42",
+    SPANISH("Español (Pro)", "vosk-model-small-es-0.42",
         "https://alphacephei.com/vosk/models/vosk-model-small-es-0.42.zip"),
-    MULTILINGUAL("Multilingual (EN, AR, ...)", "vosk-model-multilingual-20-q4",
-        "https://alphacephei.com/vosk/models/vosk-model-multilingual-20-q4.zip"),
-    AI_GEMINI("AI Gemini (Highest Accuracy)", "", ""),
-    
-    // Small models for fast detection
-    DETECTION_EN("Detection EN", "vosk-model-small-en-us-0.15", "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"),
-    DETECTION_AR("Detection AR", "vosk-model-small-ar-0.3", "https://alphacephei.com/vosk/models/vosk-model-small-ar-0.3.zip")
 }
 
 /**
  * Checks if the Vosk model for a language is fully downloaded and extracted.
  */
 fun isModelDownloaded(context: Context, language: TranscriptLanguage): Boolean {
-    if (language == TranscriptLanguage.AUTO) return false
-    if (language == TranscriptLanguage.AI_GEMINI) return true
     val modelDir = File(context.filesDir, language.modelDir)
     val successMarker = File(modelDir, ".success")
     return modelDir.exists() && modelDir.isDirectory && successMarker.exists()
@@ -84,8 +80,6 @@ class TranscriptionManager(private val context: Context) {
     private val _state = MutableStateFlow<TranscriptionState>(TranscriptionState.Idle)
     val state: StateFlow<TranscriptionState> = _state.asStateFlow()
 
-    private val geminiManager = GeminiTranscriptionManager(context)
-
     fun reset() {
         _state.value = TranscriptionState.Idle
     }
@@ -95,20 +89,6 @@ class TranscriptionManager(private val context: Context) {
     }
 
     suspend fun startTranscription(videoUri: Uri, language: TranscriptLanguage) = coroutineScope {
-        if (language == TranscriptLanguage.AI_GEMINI) {
-            startGeminiTranscription(videoUri)
-            return@coroutineScope
-        }
-
-        val finalLanguage = if (language == TranscriptLanguage.AUTO) {
-            updateStatus("Detecting language...", 0.1f)
-            detectLanguage(context, videoUri) { p ->
-                updateStatus("Detecting language...", 0.1f + p * 0.4f)
-            }
-        } else {
-            language
-        }
-
         updateStatus("Initializing speech model...", 0.5f)
         val segments = mutableListOf<TranscriptSegment>()
         val audioChannel = Channel<ByteArray>(capacity = 10)
@@ -124,7 +104,7 @@ class TranscriptionManager(private val context: Context) {
         transcribeWithVosk(
             context = context,
             audioChannel = audioChannel,
-            language = finalLanguage,
+            language = language,
             durationUs = resolveAudioDurationUs(videoUri),
             onSegment = { seg ->
                 segments.add(seg)
@@ -316,123 +296,6 @@ class TranscriptionManager(private val context: Context) {
             codec?.release()
             extractor?.release()
         }
-    }
-
-    private suspend fun startGeminiTranscription(videoUri: Uri) = coroutineScope {
-        try {
-            Log.d(TAG, "Starting Gemini transcription for $videoUri")
-            updateStatus("Preparing extraction...", 0.05f)
-
-            val durationUs = resolveAudioDurationUs(videoUri)
-
-            Log.d(TAG, "Video duration: ${durationUs / 1_000_000f}s")
-            updateStatus("Extracting audio...", 0.1f)
-
-            val audioData = mutableListOf<ByteArray>()
-            val audioChannel = Channel<ByteArray>(capacity = 50)
-
-            val extractionJob = launch(Dispatchers.IO) {
-                try {
-                    streamAudioFromVideo(context, videoUri, audioChannel)
-                } finally {
-                    audioChannel.close()
-                    Log.d(TAG, "Audio channel closed")
-                }
-            }
-
-            withContext(Dispatchers.Default) {
-                var lastLogTime = 0L
-                for (chunk in audioChannel) {
-                    audioData.add(chunk)
-                    
-                    val now = System.currentTimeMillis()
-                    if (now - lastLogTime > 200) { // Update UI every 200ms
-                        if (durationUs > 0) {
-                            val secondsExtracted = (audioData.sumOf { it.size.toLong() } / (16000 * 2)).toFloat()
-                            val totalSeconds = durationUs / 1_000_000f
-                            val progress = (secondsExtracted / totalSeconds).coerceIn(0f, 1f)
-                            updateStatus("Extracting audio... (${secondsExtracted.toInt()}s)", 0.1f + progress * 0.4f)
-                        } else {
-                            updateStatus("Extracting audio...", 0.1f + (audioData.size % 100) * 0.001f)
-                        }
-                        lastLogTime = now
-                    }
-                }
-            }
-            extractionJob.join()
-
-            if (audioData.isEmpty()) {
-                Log.e(TAG, "No audio data extracted")
-                _state.value = TranscriptionState.Error("No audio track found in this video.")
-                return@coroutineScope
-            }
-
-            Log.d(TAG, "Starting Gemini API call with ${audioData.size} chunks")
-            val segments = geminiManager.transcribe(audioData) { status, progress ->
-                updateStatus(status, progress)
-            }
-
-            Log.d(TAG, "Transcription finished: ${segments.size} segments")
-            _state.value = TranscriptionState.Success(segments)
-        } catch (error: GeminiTranscriptionException) {
-            Log.e(TAG, "Gemini transcription failed", error)
-            _state.value = TranscriptionState.Error(error.message ?: "Gemini transcription failed.")
-        }
-    }
-
-    private suspend fun detectLanguage(
-        context: Context,
-        videoUri: Uri,
-        onProgress: (Float) -> Unit,
-    ): TranscriptLanguage = withContext(Dispatchers.IO) {
-        val candidates = listOf(
-            TranscriptLanguage.DETECTION_EN to TranscriptLanguage.ENGLISH,
-            TranscriptLanguage.DETECTION_AR to TranscriptLanguage.ARABIC
-        )
-        var bestLang = TranscriptLanguage.ENGLISH
-        var bestWordCount = 0
-
-        for ((idx, pair) in candidates.withIndex()) {
-            val (detLang, finalLang) = pair
-            val progressBase = idx.toFloat() / candidates.size
-            onProgress(progressBase)
-            val modelDir = ensureVoskModel(context, detLang) { p ->
-                onProgress(progressBase + p * (1f / candidates.size))
-            } ?: continue
-            try {
-                val model = Model(modelDir.absolutePath)
-                val recognizer = Recognizer(model, 16000f)
-                val detectionChannel = Channel<ByteArray>(20)
-                
-                launch {
-                    streamAudioFromVideo(context, videoUri, detectionChannel, maxDurationUs = 5_000_000)
-                    detectionChannel.close()
-                }
-
-                var totalText = ""
-                for (buffer in detectionChannel) {
-                    if (recognizer.acceptWaveForm(buffer, buffer.size)) {
-                        totalText += JSONObject(recognizer.result).optString("text", "") + " "
-                    }
-                }
-                totalText += JSONObject(recognizer.finalResult).optString("text", "")
-                
-                val wordCount = totalText.split(" ").count { it.isNotBlank() }
-                recognizer.close()
-                model.close()
-                if (wordCount > bestWordCount) {
-                    bestWordCount = wordCount
-                    bestLang = finalLang
-                }
-            } catch (error: IOException) {
-                Log.w(TAG, "Detection failed for ${detLang.label}", error)
-            } catch (error: IllegalArgumentException) {
-                Log.w(TAG, "Detection failed for ${detLang.label}", error)
-            } catch (error: IllegalStateException) {
-                Log.w(TAG, "Detection failed for ${detLang.label}", error)
-            }
-        }
-        bestLang
     }
 
     private suspend fun ensureVoskModel(

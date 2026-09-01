@@ -62,12 +62,12 @@ class TranscriptionService : Service() {
                             updateNotification(state.status, state.progress)
                         }
                         is TranscriptionState.Success -> {
-                            stopForeground(STOP_FOREGROUND_DETACH)
+                            stopForeground(STOP_FOREGROUND_REMOVE)
                             stopSelf()
                         }
                         is TranscriptionState.Error -> {
                             updateNotification("Error: ${state.message}", 0f, true)
-                            stopForeground(STOP_FOREGROUND_DETACH)
+                            stopForeground(STOP_FOREGROUND_REMOVE)
                             stopSelf()
                         }
                         else -> {}
