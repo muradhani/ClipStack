@@ -83,7 +83,7 @@ fun TranscriptionScreen(
     val segments = remember { mutableStateListOf<TranscriptSegment>() }
     var editingIndex by remember { mutableStateOf(-1) }
     var editText by remember { mutableStateOf("") }
-    var selectedLanguage by remember { mutableStateOf(TranscriptLanguage.AUTO) }
+    var selectedLanguage by remember { mutableStateOf(TranscriptLanguage.ENGLISH) }
 
     // Handle service connection
     DisposableEffect(context) {
@@ -213,45 +213,37 @@ fun TranscriptionScreen(
                 if (transcriptionState is TranscriptionState.Idle && segments.isEmpty()) {
                     Spacer(Modifier.height(16.dp))
 
-                    // Language selector
-                    Text("Language", color = colors.mu, fontSize = 12.sp)
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    // Pro languages coming soon
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.s2,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        TranscriptLanguage.entries.filter { !it.name.startsWith("DETECTION") }.forEach { lang ->
-                            val isSelected = selectedLanguage == lang
-                            val isDownloaded = remember(lang) { isModelDownloaded(context, lang) }
-                            
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isSelected) Violet else colors.s2,
-                                modifier = Modifier.clickable { selectedLanguage = lang },
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        lang.label,
-                                        color = if (isSelected) Color.White else colors.tx,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                        maxLines = 1,
-                                    )
-                                    if (isDownloaded && lang != TranscriptLanguage.AUTO) {
-                                        Icon(
-                                            Icons.Default.Check,
-                                            contentDescription = "Downloaded",
-                                            tint = if (isSelected) Color.White else Green,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                    }
-                                }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.AutoAwesome,
+                                contentDescription = "Pro",
+                                tint = Violet,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Column {
+                                Text(
+                                    "More Languages Coming Soon",
+                                    color = colors.tx,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    "Arabic, French & Spanish in Pro",
+                                    color = colors.mu,
+                                    fontSize = 10.sp
+                                )
                             }
                         }
                     }
@@ -267,7 +259,7 @@ fun TranscriptionScreen(
                     ) {
                         Icon(Icons.Default.AutoAwesome, "Generate", modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Generate from Video", fontWeight = FontWeight.SemiBold)
+                        Text("Generate Captions", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
