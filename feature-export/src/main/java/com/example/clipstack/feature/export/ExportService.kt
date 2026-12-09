@@ -193,7 +193,7 @@ class ExportService : Service() {
     ): Notification {
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
-            .setContentTitle("ClipStack")
+            .setContentTitle("Reelo")
             .setContentText(content)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOnlyAlertOnce(true)

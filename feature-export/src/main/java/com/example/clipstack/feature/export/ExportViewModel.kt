@@ -179,7 +179,7 @@ class ExportViewModel(
             val moviesDir = Environment.getExternalStoragePublicDirectory(
                 Environment.DIRECTORY_MOVIES
             )
-            val destDir = File(moviesDir, "ClipStack").apply { mkdirs() }
+            val destDir = File(moviesDir, "Reelo").apply { mkdirs() }
             val destFile = File(destDir, sourceFile.name)
             sourceFile.copyTo(destFile, overwrite = true)
         }

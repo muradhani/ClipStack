@@ -22,7 +22,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ClipStack"
+rootProject.name = "Reelo"
 include(":app")
 include(":core-media")
 include(":core-renderer")

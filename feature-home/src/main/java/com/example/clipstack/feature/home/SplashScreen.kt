@@ -4,25 +4,21 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.clipstack.common.ui.components.ClipStackMark
 import com.example.clipstack.common.ui.theme.*
+import kotlinx.coroutines.delay
 
 @Composable
 fun SplashScreen(
@@ -30,26 +26,7 @@ fun SplashScreen(
 ) {
     val colors = LocalClipStackColors.current
 
-    // Animations
     val infiniteTransition = rememberInfiniteTransition(label = "splash")
-    val rotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(6000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "rotation"
-    )
-
-    val scale by animateFloatAsState(
-        targetValue = 1f,
-        animationSpec = spring(dampingRatio = 0.45f, stiffness = 300f),
-        label = "scale"
-    )
-    LaunchedEffect(scale) {
-        if (scale >= 1f) onFinished()
-    }
 
     val dotAlpha by infiniteTransition.animateFloat(
         initialValue = 1f,
@@ -60,6 +37,19 @@ fun SplashScreen(
         ),
         label = "dotAlpha"
     )
+
+    var scaleTarget by remember { mutableFloatStateOf(0.5f) }
+    val scale by animateFloatAsState(
+        targetValue = scaleTarget,
+        animationSpec = spring(dampingRatio = 0.45f, stiffness = 300f),
+        label = "scale"
+    )
+
+    LaunchedEffect(Unit) {
+        scaleTarget = 1f
+        delay(2600)
+        onFinished()
+    }
 
     Box(
         modifier = Modifier
@@ -72,48 +62,20 @@ fun SplashScreen(
             verticalArrangement = Arrangement.spacedBy(20.dp),
             modifier = Modifier.scale(scale)
         ) {
-            // App icon
             Box(
                 modifier = Modifier
                     .size(96.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(Violet, VioletDark),
-                            start = androidx.compose.ui.geometry.Offset(0f, 0f),
-                            end = androidx.compose.ui.geometry.Offset(200f, 200f)
-                        )
-                    ),
+                    .clip(RoundedCornerShape(28.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                // Rotating glow effect
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .rotate(rotation)
-                        .background(
-                            Brush.sweepGradient(
-                                0f to Color.Transparent,
-                                0.55f to Color.Transparent,
-                                0.75f to Cyan.copy(alpha = 0.37f),
-                                1f to Color.Transparent
-                            )
-                        )
-                )
-                Icon(
-                    Icons.Default.Movie,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(40.dp)
-                )
+                ClipStackMark(size = 96.dp)
             }
 
-            // Title
             Text(
                 text = buildAnnotatedString {
-                    append("Clip")
+                    append("Ree")
                     withStyle(SpanStyle(color = Violet)) {
-                        append("Stack")
+                        append("lo")
                     }
                 },
                 color = colors.tx,
@@ -129,7 +91,6 @@ fun SplashScreen(
             )
         }
 
-        // Loading indicator
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)

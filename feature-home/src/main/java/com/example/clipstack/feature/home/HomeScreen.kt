@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.clipstack.common.ui.components.ReeloMark
 import com.example.clipstack.common.ui.theme.*
 import com.example.clipstack.domain.GameplayClip
 
@@ -66,15 +67,22 @@ fun HomeScreen(
                 Text(
                     text = "Good afternoon",
                     color = colors.mu,
-                    fontSize = 11.sp
+                    fontSize = 11.sp,
                 )
-                Text(
-                    text = "ClipStack",
-                    color = colors.tx,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 22.sp,
-                    letterSpacing = (-0.32).sp
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    ReeloMark(size = 26.dp)
+                    Text(
+                        text = "Reelo",
+                        color = colors.tx,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 22.sp,
+                        letterSpacing = (-0.32).sp,
+                    )
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(

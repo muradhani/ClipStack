@@ -341,7 +341,7 @@ class TransformerExportTask(
 
     private fun getWatermark(): Subtitle = Subtitle(
         id = "watermark",
-        text = "Made with ClipStack",
+        text = "Made with Reelo",
         startTimeMs = 0,
         endTimeMs = Long.MAX_VALUE,
         color = android.graphics.Color.argb(160, 255, 255, 255),

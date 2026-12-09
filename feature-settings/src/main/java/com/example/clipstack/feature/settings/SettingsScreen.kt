@@ -165,7 +165,7 @@ fun SettingsScreen(
             SettingsSection(title = "ABOUT") {
                 SettingsRow(
                     icon = { InfoIcon(tint = colors.tx) },
-                    title = "ClipStack",
+                    title = "Reelo",
                     value = appVersion
                 )
                 SettingsRow(
@@ -215,7 +215,7 @@ private fun ProCard(proPrice: String?, onClick: (android.app.Activity) -> Unit) 
             ) {
                 ZapIcon()
                 Text(
-                    text = "CLIPSTACK PRO",
+                    text = "REELO PRO",
                     color = Cyan,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
@@ -767,7 +767,7 @@ private fun openPrivacyPolicy(context: android.content.Context) {
  * nothing writes that preference and the export path is hardcoded, so surfacing
  * it would just be a different inaccuracy.
  */
-private const val EXPORT_LOCATION = "Movies / ClipStack"
+private const val EXPORT_LOCATION = "Movies / Reelo"
 
 /**
  * The real installed version, read from the package manager.
