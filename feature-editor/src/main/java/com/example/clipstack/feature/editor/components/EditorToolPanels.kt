@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import android.net.Uri
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -54,6 +56,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.clipstack.common.ui.theme.ClipStackColors
 import com.example.clipstack.common.ui.theme.Cyan
+import com.example.clipstack.common.ui.theme.DisplayFont
+import com.example.clipstack.feature.editor.EditorIntent
+import com.example.clipstack.feature.editor.EditorUiState
 import com.example.clipstack.common.ui.theme.MonoFont
 import com.example.clipstack.common.ui.theme.Violet
 import com.example.clipstack.common.ui.theme.VioletDark
@@ -82,6 +87,7 @@ fun EditorToolBar(
     colors: ClipStackColors,
     onSelect: (EditorTool) -> Unit,
     onAi: () -> Unit,
+    onMic: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -111,20 +117,46 @@ fun EditorToolBar(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Icon(tool.icon, tool.label, tint = tint, modifier = Modifier.size(18.dp))
-                    Text(tool.label, color = tint, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    Text(tool.label, color = tint, fontSize = 11.sp, fontFamily = DisplayFont, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
             }
         }
-        Box(
-            modifier = Modifier
-                .padding(end = 12.dp)
-                .size(44.dp)
-                .clip(RoundedCornerShape(15.dp))
-                .background(Brush.linearGradient(listOf(Violet, Color(0xFF4A34CE))))
-                .clickable(onClick = onAi),
-            contentAlignment = Alignment.Center,
+        Row(
+            modifier = Modifier.padding(end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(Icons.Default.AutoAwesome, "AI assistant", tint = Color.White, modifier = Modifier.size(20.dp))
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.s2)
+                    .clickable(onClick = onMic),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Default.Mic, "Voice edit", tint = colors.tx, modifier = Modifier.size(18.dp))
+            }
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(Brush.linearGradient(listOf(Violet, Color(0xFF4A34CE))))
+                    .clickable(onClick = onAi),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Default.AutoAwesome, "AI assistant", tint = Color.White,
+                    modifier = Modifier.align(Alignment.Center).size(19.dp),
+                )
+                Text(
+                    "AI",
+                    color = Color.White,
+                    fontSize = 7.sp,
+                    fontFamily = DisplayFont,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 3.dp),
+                )
+            }
         }
     }
 }
@@ -145,14 +177,79 @@ fun EditorPanelCard(colors: ClipStackColors, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun PanelHeader(title: String, subtitle: String, colors: ClipStackColors, trailing: @Composable () -> Unit = {}) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+private fun PanelHeader(
+    title: String,
+    subtitle: String,
+    colors: ClipStackColors,
+    icon: ImageVector? = null,
+    trailing: @Composable () -> Unit = {},
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (icon != null) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Violet.copy(alpha = 0.13f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, tint = Violet, modifier = Modifier.size(16.dp))
+            }
+        }
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = colors.tx, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, color = colors.mu, fontSize = 10.sp)
+            Text(title, color = colors.tx, fontSize = 14.sp, fontFamily = DisplayFont, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = colors.mu, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         trailing()
     }
+}
+
+@Composable
+private fun ApplyPill(onClick: () -> Unit) {
+    Text(
+        "Apply",
+        color = Violet,
+        fontSize = 12.sp,
+        fontFamily = DisplayFont,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(Violet.copy(alpha = 0.16f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+    )
+}
+
+/** Inline trim editor: frame strip with draggable in/out handles and the IN / DURATION / OUT readout. */
+@Composable
+fun TrimPanel(
+    state: EditorUiState,
+    videoUri: Uri?,
+    title: String,
+    colors: ClipStackColors,
+    onIntent: (EditorIntent) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        PanelHeader("Trim", title, colors, icon = EditorTool.Trim.icon) {
+            ApplyPill { onIntent(EditorIntent.ApplyTrim) }
+        }
+        TrimEditorBar(state, videoUri, colors, onIntent)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            val inMs = (state.mainStart * state.durationMs).toLong()
+            val outMs = (state.mainEnd * state.durationMs).toLong()
+            TrimReadout("IN ${formatTimePrecision(inMs)}", Violet)
+            TrimReadout("DURATION ${formatTimePrecision(outMs - inMs)}", colors.mu)
+            TrimReadout("OUT ${formatTimePrecision(outMs)}", Violet)
+        }
+    }
+}
+
+@Composable
+private fun TrimReadout(text: String, color: Color) {
+    Text(text.uppercase(), color = color, fontSize = 10.sp, fontFamily = MonoFont)
 }
 
 @Composable
@@ -195,7 +292,7 @@ fun LayoutPanel(
     onPickGameplay: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        PanelHeader("Video layout", "Arrange two clips in one frame", colors) {
+        PanelHeader("Video layout", "Arrange two clips in one frame", colors, icon = EditorTool.Layout.icon) {
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
@@ -327,7 +424,7 @@ fun CropPanel(
     onMore: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        PanelHeader("Canvas ratio", "Frame shape of the exported video", colors) {
+        PanelHeader("Canvas ratio", "Frame shape of the exported video", colors, icon = EditorTool.Crop.icon) {
             Text(
                 "More",
                 color = Violet,
@@ -353,7 +450,7 @@ fun AudioPanel(
     onMore: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        PanelHeader("Audio", "Video volume and background music", colors) {
+        PanelHeader("Audio", "Video volume and background music", colors, icon = EditorTool.Audio.icon) {
             Text(
                 "More",
                 color = Violet,
@@ -386,7 +483,7 @@ fun AudioPanel(
 @Composable
 fun TextPanel(colors: ClipStackColors, onOpen: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        PanelHeader("Captions", "Generate or edit subtitles on the video", colors)
+        PanelHeader("Captions", "Generate or edit subtitles on the video", colors, icon = EditorTool.Text.icon)
         Box(
             modifier = Modifier
                 .fillMaxWidth()

@@ -91,6 +91,7 @@ fun EditorScreen(
 
     var selectedTool by rememberSaveable { mutableStateOf<EditorTool?>(null) }
     var aiOpen by remember { mutableStateOf(false) }
+    var snapEnabled by rememberSaveable { mutableStateOf(true) }
     var ratio by remember { mutableStateOf(videoEngine.getOutputAspectRatio()) }
     var volume by remember { mutableStateOf(videoEngine.getVolume()) }
 
@@ -123,11 +124,23 @@ fun EditorScreen(
             modifier = Modifier.weight(1f)
         )
 
+        PlaybackRow(
+            state = state,
+            colors = colors,
+            snapEnabled = snapEnabled,
+            onSnapChange = { snapEnabled = it },
+            onIntent = onIntent,
+        )
+
+        if (!state.isTrimMode) {
+            ThumbnailTimeline(state, videoUri, colors, onIntent, showTransport = false)
+        }
+
         if (state.isTrimMode) {
-            TrimControls(state, colors, onIntent)
-            TrimEditorBar(state, videoUri, colors, onIntent)
+            EditorPanelCard(colors) {
+                TrimPanel(state, videoUri, projectTitle, colors, onIntent)
+            }
         } else {
-            ThumbnailTimeline(state, videoUri, colors, onIntent)
             when (selectedTool) {
                 null, EditorTool.Trim -> Unit
                 else -> EditorPanelCard(colors) {
@@ -168,29 +181,29 @@ fun EditorScreen(
                     }
                 }
             }
-            EditorToolBar(
-                selected = selectedTool,
-                trimActive = false,
-                colors = colors,
-                onSelect = { tool ->
-                    if (tool == EditorTool.Trim) {
-                        selectedTool = null
-                        onIntent(EditorIntent.SetTrimMode(true))
-                    } else {
-                        selectedTool = if (selectedTool == tool) null else tool
-                        if (tool == EditorTool.Crop) ratio = videoEngine.getOutputAspectRatio()
-                        if (tool == EditorTool.Audio) volume = videoEngine.getVolume()
-                    }
-                },
-                onAi = { aiOpen = true },
-                modifier = Modifier.padding(top = 4.dp),
-            )
         }
 
+        EditorToolBar(
+            selected = selectedTool,
+            trimActive = state.isTrimMode,
+            colors = colors,
+            onSelect = { tool ->
+                if (tool == EditorTool.Trim) {
+                    selectedTool = null
+                    onIntent(EditorIntent.SetTrimMode(!state.isTrimMode))
+                } else {
+                    // Leaving trim discards the unapplied draft, as Back did before.
+                    if (state.isTrimMode) onIntent(EditorIntent.SetTrimMode(false))
+                    selectedTool = if (selectedTool == tool) null else tool
+                    if (tool == EditorTool.Crop) ratio = videoEngine.getOutputAspectRatio()
+                    if (tool == EditorTool.Audio) volume = videoEngine.getVolume()
+                }
+            },
+            onAi = { aiOpen = true },
+            onMic = { aiOpen = true },
+            modifier = Modifier.padding(top = 4.dp),
+        )
+
         if (aiOpen) AiAssistantSheet(colors) { aiOpen = false }
-        
-        if (state.isTrimMode) {
-            Spacer(Modifier.height(16.dp))
-        }
     }
 }

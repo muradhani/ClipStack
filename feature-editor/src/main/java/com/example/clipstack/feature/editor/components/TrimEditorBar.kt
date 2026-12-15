@@ -55,35 +55,12 @@ fun TrimEditorBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = 16.dp)
     ) {
-        // Precision times
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = formatTimePrecision((state.mainStart * state.durationMs).toLong()),
-                color = colors.tx,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = MonoFont
-            )
-            Text(
-                text = formatTimePrecision((state.mainEnd * state.durationMs).toLong()),
-                color = colors.tx,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = MonoFont
-            )
-        }
-
-        Spacer(Modifier.height(4.dp))
-
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(60.dp)
+                .height(48.dp)
         ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val trackWidth = maxWidth
@@ -95,7 +72,7 @@ fun TrimEditorBar(
                     val tileCount = 10
                     val density = LocalDensity.current
                     val tileWidthPx = with(density) { (trackWidth / tileCount).roundToPx() }
-                    val tileHeightPx = with(density) { 60.dp.roundToPx() }
+                    val tileHeightPx = with(density) { 48.dp.roundToPx() }
                     // Frame i sits at durationMs * i / tileCount, matching the strip layout.
                     val msPerThumb = (state.durationMs / tileCount).coerceAtLeast(1L)
 

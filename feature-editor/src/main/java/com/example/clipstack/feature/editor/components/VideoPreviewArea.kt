@@ -1,5 +1,6 @@
 package com.example.clipstack.feature.editor.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -35,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.clipstack.common.ui.GLView
+import com.example.clipstack.common.ui.theme.MonoFont
 import com.example.clipstack.common.ui.theme.Violet
 import com.example.clipstack.core.renderer.VideoEngine
 import com.example.clipstack.feature.editor.EditorIntent
@@ -60,7 +62,7 @@ fun VideoPreviewArea(
             modifier = Modifier
                 .fillMaxHeight()
                 .aspectRatio(state.aspectRatio)
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(Color.Black),
         ) {
             GLView(
@@ -172,7 +174,8 @@ fun VideoPreviewArea(
                 if (!state.isPlaying) {
                     Surface(
                         shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.45f),
+                        color = Color.Black.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
                     ) {
                         Box(
                             modifier = Modifier.size(48.dp),
@@ -189,43 +192,32 @@ fun VideoPreviewArea(
                 }
             }
 
-            // Floating Aspect Ratio Button
-            if (!state.isTrimMode) {
+            // Aspect ratio badge (tap to change)
+            run {
+                val ratioLabel = when {
+                    kotlin.math.abs(state.aspectRatio - 9f/16f) < 0.05f -> "9:16"
+                    kotlin.math.abs(state.aspectRatio - 16f/9f) < 0.05f -> "16:9"
+                    kotlin.math.abs(state.aspectRatio - 1f) < 0.05f -> "1:1"
+                    kotlin.math.abs(state.aspectRatio - 4f/5f) < 0.05f -> "4:5"
+                    kotlin.math.abs(state.aspectRatio - 21f/9f) < 0.05f -> "21:9"
+                    kotlin.math.abs(state.aspectRatio - 4f/3f) < 0.05f -> "4:3"
+                    else -> "Custom"
+                }
                 Surface(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(12.dp),
-                    shape = RoundedCornerShape(50),
-                    color = Color.Black.copy(alpha = 0.5f),
+                        .align(Alignment.TopStart)
+                        .padding(8.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color.Black.copy(alpha = 0.75f),
                     onClick = onAspectRatio,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.AspectRatio,
-                            "Aspect Ratio",
-                            tint = Color.White,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        val ratioLabel = when {
-                            kotlin.math.abs(state.aspectRatio - 9f/16f) < 0.05f -> "9:16"
-                            kotlin.math.abs(state.aspectRatio - 16f/9f) < 0.05f -> "16:9"
-                            kotlin.math.abs(state.aspectRatio - 1f) < 0.05f -> "1:1"
-                            kotlin.math.abs(state.aspectRatio - 4f/5f) < 0.05f -> "4:5"
-                            kotlin.math.abs(state.aspectRatio - 21f/9f) < 0.05f -> "21:9"
-                            kotlin.math.abs(state.aspectRatio - 4f/3f) < 0.05f -> "4:3"
-                            else -> "Custom"
-                        }
-                        Text(
-                            text = ratioLabel,
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    Text(
+                        text = ratioLabel,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontFamily = MonoFont,
+                    )
                 }
             }
         }

@@ -9,13 +9,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material.icons.filled.Undo
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,6 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.clipstack.common.ui.theme.ClipStackColors
+import com.example.clipstack.common.ui.theme.DisplayFont
 import com.example.clipstack.common.ui.theme.Violet
 import com.example.clipstack.feature.editor.EditorIntent
 import com.example.clipstack.feature.editor.EditorUiState
@@ -60,50 +60,42 @@ fun EditorTopBar(
         }
 
         Text(
-            text = if (state.isTrimMode) "Trim Video" else projectTitle,
+            text = projectTitle,
             modifier = Modifier.weight(1f),
             color = colors.tx,
+            fontFamily = DisplayFont,
             fontWeight = FontWeight.SemiBold,
             fontSize = 14.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
 
-        if (state.isTrimMode) {
-            TextButton(
-                onClick = {
-                    onIntent(EditorIntent.SetTrimMode(false))
-                },
-                colors = ButtonDefaults.textButtonColors(contentColor = colors.mu)
-            ) {
-                Text("Cancel", fontWeight = FontWeight.Medium, fontSize = 12.sp)
-            }
+        CircleButton(size = 32.dp, color = colors.s2, onClick = { onIntent(EditorIntent.Undo) }) {
+            Icon(Icons.Default.Undo, "Undo", tint = if (state.canUndo) colors.tx else colors.mu, modifier = Modifier.size(14.dp))
+        }
+        CircleButton(size = 32.dp, color = colors.s2, onClick = { onIntent(EditorIntent.Redo) }) {
+            Icon(Icons.Default.Redo, "Redo", tint = if (state.canRedo) colors.tx else colors.mu, modifier = Modifier.size(14.dp))
+        }
 
-            TextButton(
-                onClick = {
-                    onIntent(EditorIntent.ApplyTrim)
-                },
-                colors = ButtonDefaults.textButtonColors(contentColor = Violet)
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = Violet,
+            onClick = {
+                // An unapplied trim draft would otherwise be dropped by the export.
+                if (state.isTrimMode) onIntent(EditorIntent.ApplyTrim)
+                onExport()
+            },
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text("Apply", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-            }
-        } else {
-            CircleButton(size = 32.dp, color = colors.s2, onClick = { onIntent(EditorIntent.Undo) }) {
-                Icon(Icons.Default.Undo, "Undo", tint = if (state.canUndo) colors.tx else colors.mu, modifier = Modifier.size(14.dp))
-            }
-            CircleButton(size = 32.dp, color = colors.s2, onClick = { onIntent(EditorIntent.Redo) }) {
-                Icon(Icons.Default.Redo, "Redo", tint = if (state.canRedo) colors.tx else colors.mu, modifier = Modifier.size(14.dp))
-            }
-
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = Violet,
-                onClick = onExport,
-            ) {
+                Icon(Icons.Default.Download, null, tint = Color.White, modifier = Modifier.size(13.dp))
                 Text(
                     text = "Export",
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     color = Color.White,
+                    fontFamily = DisplayFont,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 12.sp,
                 )

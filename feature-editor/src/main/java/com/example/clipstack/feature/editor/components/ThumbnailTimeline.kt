@@ -105,6 +105,7 @@ fun ThumbnailTimeline(
     colors: ClipStackColors,
     onIntent: (EditorIntent) -> Unit,
     modifier: Modifier = Modifier,
+    showTransport: Boolean = true,
 ) {
     val durationMs = state.durationMs.coerceAtLeast(1L)
     val density = LocalDensity.current
@@ -285,29 +286,31 @@ fun ThumbnailTimeline(
         }
 
         Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = formatTime(state.currentTimeMs),
-                    color = colors.tx,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = MonoFont,
-                )
-                Text(
-                    text = formatTime(state.durationMs),
-                    color = colors.tx,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = MonoFont,
-                )
-            }
+            if (showTransport) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = formatTime(state.currentTimeMs),
+                        color = colors.tx,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = MonoFont,
+                    )
+                    Text(
+                        text = formatTime(state.durationMs),
+                        color = colors.tx,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = MonoFont,
+                    )
+                }
 
-            Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(8.dp))
+            }
 
             FilmStrip(
                 lazyState = lazyState,
@@ -321,14 +324,16 @@ fun ThumbnailTimeline(
                 xForMs = xForMs,
             )
 
-            Spacer(Modifier.height(10.dp))
+            if (showTransport) {
+                Spacer(Modifier.height(10.dp))
 
-            TransportRow(
-                isPlaying = state.isPlaying,
-                colors = colors,
-                centerPx = centerPx,
-                onIntent = onIntent,
-            )
+                TransportRow(
+                    isPlaying = state.isPlaying,
+                    colors = colors,
+                    centerPx = centerPx,
+                    onIntent = onIntent,
+                )
+            }
 
             Spacer(Modifier.height(10.dp))
 
