@@ -56,8 +56,9 @@ fun AudioScreen(
     onPickBackgroundMusic: () -> Unit = {},
 ) {
     val colors = LocalClipStackColors.current
-    var volume by remember { mutableFloatStateOf(1f) }
-    var isMuted by remember { mutableStateOf(false) }
+    val initialVolume = remember { videoEngine.getVolume() }
+    var volume by remember { mutableFloatStateOf(if (initialVolume > 0f) initialVolume else 1f) }
+    var isMuted by remember { mutableStateOf(initialVolume == 0f) }
     var hasBgMusic by remember { mutableStateOf(videoEngine.hasBackgroundMusic()) }
     var bgVolume by remember { mutableFloatStateOf(videoEngine.getBackgroundMusicVolume()) }
 

@@ -15,7 +15,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.core.net.toUri
+import androidx.compose.ui.input.pointer.pointerInputimport androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -51,6 +51,7 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -126,6 +127,9 @@ class MainActivity : ComponentActivity() {
                 }
                 // Loading overlay for project restore
                 var isLoadingProject by remember { mutableStateOf(false) }
+                // Download percent of a library clip picked from Home (-1 = unknown size);
+                // null when no download is running.
+                var gameplayDownloadPercent by remember { mutableStateOf<Int?>(null) }
                 // Display name of the main video file
                 var videoFileName by rememberSaveable { mutableStateOf("Project.mp4") }
 
@@ -171,20 +175,44 @@ class MainActivity : ComponentActivity() {
                                 navController.navigate("editor") { popUpTo("home") }
                             },
                             onGameplayClipSelected = { clip ->
-                                lifecycleScope.launch(Dispatchers.Main) {
-                                    try {
-                                        val repository = GameplayLibraryRepository(this@MainActivity)
-                                        repository.download(clip).collect { result ->
-                                            when (result) {
-                                                is ClipDownload.Complete -> {
-                                                    videoEngine.addGameplayVideo(result.media.uri)
-                                                    navController.navigate("layout")
+                                // Ignore extra taps while a download is already running.
+                                if (gameplayDownloadPercent == null) {
+                                    gameplayDownloadPercent = -1
+                                    lifecycleScope.launch(Dispatchers.Main) {
+                                        try {
+                                            val repository = GameplayLibraryRepository(this@MainActivity)
+                                            repository.download(clip).collect { result ->
+                                                when (result) {
+                                                    is ClipDownload.Progress ->
+                                                        gameplayDownloadPercent = result.percent
+                                                    is ClipDownload.Failed -> {
+                                                        Toast.makeText(
+                                                            this@MainActivity,
+                                                            "Download failed: ${result.message}",
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                    is ClipDownload.Complete -> {
+                                                        // Start a fresh project around the clip; the
+                                                        // user then picks the main video, which leads
+                                                        // to layout selection and the editor.
+                                                        currentProjectId = UUID.randomUUID().toString()
+                                                        currentVideoUri = null
+                                                        isPickingGameplay = false
+                                                        videoEngine.reset()
+                                                        ExportController.reset()
+                                                        videoEngine.addGameplayVideo(result.media.uri)
+                                                        navController.navigate("picker")
+                                                    }
                                                 }
-                                                else -> {} // Progress updates
                                             }
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            Toast.makeText(this@MainActivity, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
+                                        } finally {
+                                            gameplayDownloadPercent = null
                                         }
-                                    } catch (e: Exception) {
-                                        Toast.makeText(this@MainActivity, "Error: ${e.message}", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             }
@@ -200,10 +228,16 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     currentVideoUri = item.uri
                                     videoEngine.loadVideo(item.uri)
-                                    videoEngine.setLayout(LayoutType.FULL_SCREEN)
                                     videoFileName = item.uri.lastPathSegment ?: "Project.mp4"
-                                    navController.navigate("editor") {
-                                        popUpTo("home")
+                                    if (videoEngine.hasGameplayVideo()) {
+                                        // Started from a library clip on Home: choose how the
+                                        // two videos are arranged before opening the editor.
+                                        navController.navigate("layout")
+                                    } else {
+                                        videoEngine.setLayout(LayoutType.FULL_SCREEN)
+                                        navController.navigate("editor") {
+                                            popUpTo("home")
+                                        }
                                     }
                                 }
                             },
@@ -391,22 +425,35 @@ class MainActivity : ComponentActivity() {
                             onUpgrade = { activity ->
                                 billingManager.purchasePro(activity)
                             },
+                            onRestorePurchases = {
+                                billingManager.restorePurchases(userInitiated = true)
+                            },
                             proPrice = proPrice
                         )
                     }
                 }
 
-                // Loading overlay for project restore
-                if (isLoadingProject) {
+                // Loading overlay for project restore / gameplay clip download
+                val downloadPercent = gameplayDownloadPercent
+                if (isLoadingProject || downloadPercent != null) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.5f)),
+                            .background(Color.Black.copy(alpha = 0.5f))
+                            // Swallow touches so the screen underneath stays inert.
+                            .pointerInput(Unit) {},
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(
-                            color = com.example.clipstack.common.ui.theme.Violet
-                        )
+                        if (downloadPercent != null && downloadPercent >= 0) {
+                            CircularProgressIndicator(
+                                progress = { downloadPercent / 100f },
+                                color = com.example.clipstack.common.ui.theme.Violet
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                color = com.example.clipstack.common.ui.theme.Violet
+                            )
+                        }
                     }
                 }
             }

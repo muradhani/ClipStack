@@ -107,7 +107,7 @@ class ExportViewModel(
             timeline = timeline,
             mainVideoUri = mainUri,
             musicUri = videoEngine.getBackgroundMusicUri(),
-            mainVolume = 1.0f,
+            mainVolume = videoEngine.getVolume(),
             // Muted to match the preview, which hard-mutes the gameplay track in
             // every layout (CompositionEngine.prepareRenderers passes
             // isMaster = false, and ClipRenderer sets volume = 0f for it).

@@ -55,4 +55,5 @@ interface VideoEngine : PlaybackController {
 
     // Audio (VideoEngine-only, not part of PlaybackController)
     fun setVolume(volume: Float) {}
+    fun getVolume(): Float = 1f
 }

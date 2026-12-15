@@ -16,6 +16,7 @@ import com.android.billingclient.api.QueryPurchasesParams
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,12 +41,14 @@ class BillingManager(
     private val _proPrice = MutableStateFlow<String?>(null)
     val proPrice: StateFlow<String?> = _proPrice.asStateFlow()
 
-    /** Last user-facing billing error, or null. Call [clearError] after showing it. */
+    /** Last user-facing billing message (error or restore result), or null. Call [clearError] after showing it. */
     private val _billingError = MutableStateFlow<String?>(null)
     val billingError: StateFlow<String?> = _billingError.asStateFlow()
 
     private var proProductDetails: ProductDetails? = null
 
+    @Volatile
+    private var reconnectAttempts = 0
     /**
      * Held only while a purchase was requested before product details finished
      * loading. Weak so a rotated/destroyed Activity is never leaked.
@@ -73,6 +76,7 @@ class BillingManager(
             billingClient.startConnection(object : BillingClientStateListener {
                 override fun onBillingSetupFinished(billingResult: BillingResult) {
                     if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
+                        reconnectAttempts = 0
                         queryProProduct()
                         restorePurchases()
                     } else {
@@ -83,10 +87,26 @@ class BillingManager(
 
                 override fun onBillingServiceDisconnected() {
                     Log.w(TAG, "Billing service disconnected")
+                    scheduleReconnect()
                 }
             })
         }.onFailure { e ->
             Log.e(TAG, "Unable to start billing connection", e)
+        }
+    }
+
+    /**
+     * Play can drop the connection at any time (e.g. the Play Store app is
+     * updated). Without a retry, Pro status and purchases would stay broken
+     * until the process restarts.
+     */
+    private fun scheduleReconnect() {
+        if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) return
+        val delayMs = (RECONNECT_BASE_DELAY_MS shl reconnectAttempts).coerceAtMost(RECONNECT_MAX_DELAY_MS)
+        reconnectAttempts++
+        scope.launch {
+            delay(delayMs)
+            connect()
         }
     }
 
@@ -111,9 +131,15 @@ class BillingManager(
         if (billingClient.isReady) queryProProduct() else connect()
     }
 
-    /** Re-syncs entitlement from Play (e.g. after reinstall or on a new device). */
-    fun restorePurchases() {
+    /**
+     * Re-syncs entitlement from Play (e.g. after reinstall or on a new device).
+     *
+     * When [userInitiated] the result is always reported through [billingError]
+     * so the Restore button gives feedback instead of silently doing nothing.
+     */
+    fun restorePurchases(userInitiated: Boolean = false) {
         if (!billingClient.isReady) {
+            if (userInitiated) _billingError.value = "Play Store billing unavailable. Please try again."
             connect()
             return
         }
@@ -129,11 +155,14 @@ class BillingManager(
                 }
                 if (owned) {
                     purchases.forEach { handlePurchase(it) }
+                    if (userInitiated) _billingError.value = "Pro restored"
                 } else {
                     setProUser(false)
+                    if (userInitiated) _billingError.value = "No previous purchase found"
                 }
             } else {
                 Log.w(TAG, "queryPurchases failed: ${billingResult.debugMessage}")
+                if (userInitiated) _billingError.value = "Could not restore purchases. Please try again."
             }
         }
     }
@@ -269,6 +298,10 @@ class BillingManager(
 
         /** Product ID of the one-time Pro unlock as configured in the Play Console. */
         const val PRO_PRODUCT_ID = "clipstack_pro_unlock"
+
+        private const val MAX_RECONNECT_ATTEMPTS = 5
+        private const val RECONNECT_BASE_DELAY_MS = 1_000L
+        private const val RECONNECT_MAX_DELAY_MS = 30_000L
     }
 }
 

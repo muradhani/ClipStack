@@ -63,6 +63,7 @@ fun SettingsScreen(
     onNotificationsChanged: (Boolean) -> Unit = {},
     isPro: Boolean = false,
     onUpgrade: (android.app.Activity) -> Unit = {},
+    onRestorePurchases: () -> Unit = {},
     /**
      * Localized Pro price straight from Play (e.g. "US$4.99", "‏٤٩٫٩٩ ج.م.‏").
      * Null until the billing connection resolves, or when Play is unavailable.
@@ -96,6 +97,12 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(4.dp))
             if (!isPro) {
                 ProCard(proPrice = proPrice, onClick = { onUpgrade(it) })
+                SettingsRow(
+                    icon = { InfoIcon(tint = colors.tx) },
+                    title = "Restore purchases",
+                    onClick = onRestorePurchases,
+                    trailing = { ChevronIndicator(tint = colors.mu) }
+                )
             } else {
                 ProStatusCard()
             }

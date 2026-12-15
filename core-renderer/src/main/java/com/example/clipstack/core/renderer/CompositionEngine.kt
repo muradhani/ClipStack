@@ -64,6 +64,9 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
     private var mainVideoUri: Uri? = null
     private var bgMusicUri: Uri? = null
     @Volatile private var bgMusicVolume = 0.5f
+    // Master volume of the main video. Kept here so it survives renderer
+    // re-creation and is the same value the export uses.
+    @Volatile private var mainVolume = 1f
 
     private val mainMatrix = FloatArray(16)
     private val gameplayMatrix = FloatArray(16)
@@ -148,6 +151,8 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         playbackManager.reset()
         mainVideoUri = null
         bgMusicUri = null
+        mainVolume = 1f
+        bgMusicVolume = 0.5f
         aspectRatio = 9f to 16f
         matricesDirty = true
         lastViewportWidth = -1
@@ -392,10 +397,13 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
 
     override fun setVolume(volume: Float) {
         val vol = volume.coerceIn(0f, 1f)
+        mainVolume = vol
         runOnGLThread {
             mainRenderer?.setVolume(vol)
         }
     }
+
+    override fun getVolume(): Float = mainVolume
 
     // ─── Timeline & Rendering ────────────────────────────────────
 
@@ -421,6 +429,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
 
     private fun prepareRenderers() {
         mainRenderer = prepareRenderer(mainRenderer, timeline.mainVideo, true)
+        mainRenderer?.setVolume(mainVolume)
         gameplayRenderer = prepareRenderer(gameplayRenderer, timeline.gameplayVideo, false)
     }
 
