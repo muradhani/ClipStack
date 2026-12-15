@@ -5,6 +5,7 @@ import android.net.Uri
 import android.opengl.GLES30
 import android.os.Handler
 import android.os.Looper
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -13,6 +14,7 @@ import com.example.clipstack.domain.editor.PlaybackDiagnostics
 import com.example.clipstack.domain.editor.PlaybackDiagnosticsObserver
 import com.example.clipstack.domain.editor.PlaybackObserver
 import com.example.clipstack.domain.editor.PlaybackState
+import com.example.clipstack.domain.editor.TrackType
 import com.example.clipstack.domain.Subtitle
 import com.example.clipstack.domain.Timeline
 import com.example.clipstack.domain.VideoClip
@@ -68,8 +70,15 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
     // re-creation and is the same value the export uses.
     @Volatile private var mainVolume = 1f
 
+    @Volatile private var gameplayRange = 0f to 1f
+    @Volatile private var subtitleRange = 0f to 1f
+
     private val mainMatrix = FloatArray(16)
     private val gameplayMatrix = FloatArray(16)
+    private val hiddenMatrix = FloatArray(16).also {
+        android.opengl.Matrix.setIdentityM(it, 0)
+        android.opengl.Matrix.scaleM(it, 0, 0f, 0f, 0f)
+    }
     private var matricesDirty = true
     private var lastViewportWidth = -1
     private var lastViewportHeight = -1
@@ -153,6 +162,8 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         bgMusicUri = null
         mainVolume = 1f
         bgMusicVolume = 0.5f
+        gameplayRange = 0f to 1f
+        subtitleRange = 0f to 1f
         aspectRatio = 9f to 16f
         matricesDirty = true
         lastViewportWidth = -1
@@ -291,7 +302,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         playbackManager.setDuration(getDurationMs())
         playbackManager.playFrom(positionMs)
         mainHandler.post {
-            bgMusicPlayer?.seekTo(positionMs)
+            bgMusicPlayer?.seekTo(musicPositionFor(positionMs))
             bgMusicPlayer?.play()
         }
     }
@@ -307,7 +318,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         playbackManager.seekTo(positionMs, videoOnly)
         if (!videoOnly) {
             mainHandler.post {
-                bgMusicPlayer?.seekTo(positionMs)
+                bgMusicPlayer?.seekTo(musicPositionFor(positionMs))
             }
         }
         publishPlaybackState()
@@ -340,7 +351,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         playbackManager.scrubEnd(positionMs)
         if (playbackManager.isPlaying()) {
             mainHandler.post {
-                bgMusicPlayer?.seekTo(positionMs)
+                bgMusicPlayer?.seekTo(musicPositionFor(positionMs))
                 bgMusicPlayer?.play()
             }
         }
@@ -386,6 +397,38 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         val timelineDur = timeline.mainVideo?.durationMs ?: 0L
         if (timelineDur > 0) return timelineDur
         return 0L
+    }
+
+    override fun setTrackRangeFraction(track: TrackType, start: Float, end: Float) {
+        val range = start.coerceIn(0f, 1f) to end.coerceIn(0f, 1f)
+        when (track) {
+            TrackType.GAME -> gameplayRange = range
+            TrackType.SUB -> subtitleRange = range
+            TrackType.MAIN -> return
+        }
+        if (glReady) runOnGLThread { renderFrame() }
+    }
+
+    override fun getTrackRangeFraction(track: TrackType): Pair<Float, Float> = when (track) {
+        TrackType.GAME -> gameplayRange
+        TrackType.SUB -> subtitleRange
+        TrackType.MAIN -> getMainTrimRange()
+    }
+
+    // The export starts the music with the trimmed video and loops it, so the
+    // preview positions it relative to the trim start and wraps it likewise.
+    private fun musicPositionFor(sourcePositionMs: Long): Long {
+        val trimStartMs = (getMainTrimRange().first * getDurationMs()).toLong()
+        val relative = (sourcePositionMs - trimStartMs).coerceAtLeast(0L)
+        val musicDuration = bgMusicPlayer?.duration ?: C.TIME_UNSET
+        return if (musicDuration > 0) relative % musicDuration else relative
+    }
+
+    private fun isWithin(range: Pair<Float, Float>, positionMs: Long): Boolean {
+        val duration = getDurationMs()
+        if (duration <= 0) return true
+        val frac = positionMs.toFloat() / duration
+        return frac >= range.first && frac < range.second
     }
 
     override fun setMainTrimFraction(start: Float, end: Float) {
@@ -505,13 +548,18 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         }
 
         mainRenderer?.render(mainMatrix, intent)
-        gameplayRenderer?.render(gameplayMatrix, intent)
+        // Still rendered when out of range (keeps the decoder in sync) but collapsed.
+        gameplayRenderer?.render(
+            if (isWithin(gameplayRange, currentMs)) gameplayMatrix else hiddenMatrix,
+            intent,
+        )
 
         GLES30.glEnable(GLES30.GL_BLEND)
         GLES30.glBlendFunc(GLES30.GL_SRC_ALPHA, GLES30.GL_ONE_MINUS_SRC_ALPHA)
         
         if (width > 0 && height > 0) {
-            val activeSubtitles = synchronized(this) {
+            val subsVisible = isWithin(subtitleRange, currentMs)
+            val activeSubtitles = if (!subsVisible) emptyList() else synchronized(this) {
                 timeline.subtitles.filter { sub ->
                     currentMs >= sub.startTimeMs && currentMs < sub.endTimeMs
                 }

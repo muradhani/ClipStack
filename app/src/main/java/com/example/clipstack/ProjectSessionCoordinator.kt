@@ -5,6 +5,7 @@ import android.net.Uri
 import com.example.clipstack.core.renderer.EditorEngine
 import com.example.clipstack.data.ProjectRepository
 import com.example.clipstack.domain.LayoutType
+import com.example.clipstack.domain.editor.TrackType
 
 class ProjectSessionCoordinator(
     private val editorEngine: EditorEngine,
@@ -33,6 +34,8 @@ class ProjectSessionCoordinator(
         editorEngine.setLayout(project.layout.toLayoutTypeOrDefault())
         editorEngine.setOutputAspectRatio(project.aspectRatioW, project.aspectRatioH)
         editorEngine.setMainTrimFraction(project.trimStart, project.trimEnd)
+        editorEngine.setTrackRangeFraction(TrackType.GAME, project.gameplayStart, project.gameplayEnd)
+        editorEngine.setTrackRangeFraction(TrackType.SUB, project.subtitleStart, project.subtitleEnd)
         project.bgMusicUri?.let {
             editorEngine.setBackgroundMusic(Uri.parse(it))
             editorEngine.setBackgroundMusicVolume(project.bgMusicVolume)
@@ -50,6 +53,8 @@ class ProjectSessionCoordinator(
         val timeline = editorEngine.getTimeline()
         val (trimStart, trimEnd) = editorEngine.getMainTrimRange()
         val (aspectRatioW, aspectRatioH) = editorEngine.getOutputAspectRatio()
+        val (gameplayStart, gameplayEnd) = editorEngine.getTrackRangeFraction(TrackType.GAME)
+        val (subtitleStart, subtitleEnd) = editorEngine.getTrackRangeFraction(TrackType.SUB)
 
         return ProjectRepository.SavedProject(
             id = projectId,
@@ -61,6 +66,10 @@ class ProjectSessionCoordinator(
             aspectRatioH = aspectRatioH,
             trimStart = trimStart,
             trimEnd = trimEnd,
+            gameplayStart = gameplayStart,
+            gameplayEnd = gameplayEnd,
+            subtitleStart = subtitleStart,
+            subtitleEnd = subtitleEnd,
             bgMusicUri = editorEngine.getBackgroundMusicUri()?.toString(),
             bgMusicVolume = editorEngine.getBackgroundMusicVolume(),
             subtitles = timeline.subtitles,

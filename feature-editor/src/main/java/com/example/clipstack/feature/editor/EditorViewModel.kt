@@ -38,7 +38,9 @@ class EditorViewModel(
 
     private fun initializeState() {
         val (w, h) = playbackController.getOutputAspectRatio()
-        reduce { copy(aspectRatio = w / h) }
+        val (gs, ge) = playbackController.getTrackRangeFraction(TrackType.GAME)
+        val (ss, se) = playbackController.getTrackRangeFraction(TrackType.SUB)
+        reduce { copy(aspectRatio = w / h, gameStart = gs, gameEnd = ge, subStart = ss, subEnd = se) }
     }
 
     // ── Single intent entry-point ────────────────────────────────────
@@ -218,6 +220,8 @@ class EditorViewModel(
     private fun applySnapshot(snap: com.example.clipstack.domain.editor.TrimSnapshot) {
         playbackController.setMainTrimFraction(snap.mainStart, snap.mainEnd)
         playbackController.applyTrimPreview()
+        playbackController.setTrackRangeFraction(TrackType.GAME, snap.gameStart, snap.gameEnd)
+        playbackController.setTrackRangeFraction(TrackType.SUB, snap.subStart, snap.subEnd)
         val duration = playbackController.getDurationMs()
         val pos = (snap.mainStart * duration).toLong()
         reduce {
@@ -235,12 +239,16 @@ class EditorViewModel(
 
     private fun handleRefreshTrimState() {
         val (start, end) = playbackController.getMainTrimRange()
+        val (gs, ge) = playbackController.getTrackRangeFraction(TrackType.GAME)
+        val (ss, se) = playbackController.getTrackRangeFraction(TrackType.SUB)
         val pos = playbackController.getCurrentPositionMs()
         val dur = playbackController.getDurationMs()
         reduce {
             copy(
                 mainStart = start,
                 mainEnd = end,
+                gameStart = gs, gameEnd = ge,
+                subStart = ss, subEnd = se,
                 currentTimeMs = pos,
                 durationMs = dur,
                 progress = if (dur > 0) pos.toFloat() / dur.toFloat() else 0f
@@ -273,6 +281,9 @@ class EditorViewModel(
 
         val result = trackDrag.computeUpdate(mode, dragFraction, start, end, dragTouchOffset)
         reduce { applyTrackFractions(track, result.newStart, result.newEnd) }
+        if (track != TrackType.MAIN) {
+            playbackController.setTrackRangeFraction(track, result.newStart, result.newEnd)
+        }
     }
 
     private fun handleTrackDragEnd(track: TrackType) {

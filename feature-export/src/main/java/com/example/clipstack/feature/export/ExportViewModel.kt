@@ -15,6 +15,7 @@ import com.example.clipstack.core.renderer.EditorEngine
 import com.example.clipstack.data.BillingManager
 import com.example.clipstack.data.SettingsRepository
 import com.example.clipstack.domain.ExportConfig
+import com.example.clipstack.domain.editor.TrackType
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
@@ -92,6 +93,8 @@ class ExportViewModel(
         val bitRate = calculateBitrate(quality, resolution, fps)
         val timeline = videoEngine.getTimeline()
         val (trimStart, trimEnd) = videoEngine.getMainTrimRange()
+        val gameplayRange = videoEngine.getTrackRangeFraction(TrackType.GAME)
+        val subtitleRange = videoEngine.getTrackRangeFraction(TrackType.SUB)
         val outputDir = File(application.cacheDir, EXPORT_CACHE_DIR).apply { mkdirs() }
         // Exports are full-size videos and nothing else ever deletes them, so a
         // few dozen runs would silently consume gigabytes of the cache quota.
@@ -117,6 +120,10 @@ class ExportViewModel(
             musicVolume = videoEngine.getBackgroundMusicVolume(),
             trimStartFrac = trimStart,
             trimEndFrac = trimEnd,
+            gameplayStartFrac = gameplayRange.first,
+            gameplayEndFrac = gameplayRange.second,
+            subtitleStartFrac = subtitleRange.first,
+            subtitleEndFrac = subtitleRange.second,
             useHardwareAcceleration = hwAccel,
             isPro = isPro
         )
@@ -182,7 +189,7 @@ class ExportViewModel(
             val moviesDir = Environment.getExternalStoragePublicDirectory(
                 Environment.DIRECTORY_MOVIES
             )
-            val destDir = File(moviesDir, "Reelo").apply { mkdirs() }
+            val destDir = File(moviesDir, "ClipStack").apply { mkdirs() }
             val destFile = File(destDir, sourceFile.name)
             sourceFile.copyTo(destFile, overwrite = true)
         }

@@ -5,6 +5,7 @@ import com.example.clipstack.domain.editor.PlaybackController
 import com.example.clipstack.domain.editor.PlaybackDiagnostics
 import com.example.clipstack.domain.editor.PlaybackDiagnosticsObserver
 import com.example.clipstack.domain.editor.PlaybackState
+import com.example.clipstack.domain.editor.TrackType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -123,6 +124,15 @@ class FakePlaybackController : PlaybackController, PlaybackObserver, PlaybackDia
         calls += "setMainTrimFraction($start, $end)"
         publish()
     }
+
+    val trackRanges = mutableMapOf<TrackType, Pair<Float, Float>>()
+
+    override fun setTrackRangeFraction(track: TrackType, start: Float, end: Float) {
+        trackRanges[track] = start to end
+    }
+
+    override fun getTrackRangeFraction(track: TrackType): Pair<Float, Float> =
+        trackRanges[track] ?: (0f to 1f)
 
     override fun getMainTrimRange(): Pair<Float, Float> = mainTrimStart to mainTrimEnd
 

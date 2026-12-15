@@ -37,6 +37,10 @@ class ProjectRepository(private val context: Context) {
         val aspectRatioH: Float,
         val trimStart: Float,
         val trimEnd: Float,
+        val gameplayStart: Float = 0f,
+        val gameplayEnd: Float = 1f,
+        val subtitleStart: Float = 0f,
+        val subtitleEnd: Float = 1f,
         val bgMusicUri: String?,
         val bgMusicVolume: Float,
         val subtitles: List<Subtitle>,
@@ -84,6 +88,10 @@ class ProjectRepository(private val context: Context) {
                         aspectRatioH = obj.optDouble("aspectRatioH", 16.0).toFloat(),
                         trimStart = obj.optDouble("trimStart", 0.0).toFloat(),
                         trimEnd = obj.optDouble("trimEnd", 1.0).toFloat(),
+                        gameplayStart = obj.optDouble("gameplayStart", 0.0).toFloat(),
+                        gameplayEnd = obj.optDouble("gameplayEnd", 1.0).toFloat(),
+                        subtitleStart = obj.optDouble("subtitleStart", 0.0).toFloat(),
+                        subtitleEnd = obj.optDouble("subtitleEnd", 1.0).toFloat(),
                         bgMusicUri = obj.optString("bgMusicUri", null),
                         bgMusicVolume = obj.optDouble("bgMusicVolume", 0.5).toFloat(),
                         subtitles = parseSubtitles(obj.optJSONArray("subtitles")),
@@ -177,6 +185,10 @@ class ProjectRepository(private val context: Context) {
                 put("aspectRatioH", p.aspectRatioH.toDouble())
                 put("trimStart", p.trimStart.toDouble())
                 put("trimEnd", p.trimEnd.toDouble())
+                put("gameplayStart", p.gameplayStart.toDouble())
+                put("gameplayEnd", p.gameplayEnd.toDouble())
+                put("subtitleStart", p.subtitleStart.toDouble())
+                put("subtitleEnd", p.subtitleEnd.toDouble())
                 put("bgMusicUri", p.bgMusicUri ?: JSONObject.NULL)
                 put("bgMusicVolume", p.bgMusicVolume.toDouble())
                 put("subtitles", serializeSubtitles(p.subtitles))

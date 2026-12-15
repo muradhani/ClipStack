@@ -293,6 +293,16 @@ class EditorViewModelTest {
         assertEquals(0.6f, state.subEnd, 0.001f)
     }
 
+    @Test
+    fun `gameplay and subtitle drags are pushed to the engine`() {
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.GAME, 0.0f, 0.05f))
+        viewModel.onIntent(EditorIntent.TrackDragUpdate(TrackType.GAME, 0.3f))
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.SUB, 1.0f, 0.05f))
+        viewModel.onIntent(EditorIntent.TrackDragUpdate(TrackType.SUB, 0.6f))
+        assertEquals(0.3f, controller.trackRanges[TrackType.GAME]!!.first, 0.001f)
+        assertEquals(0.6f, controller.trackRanges[TrackType.SUB]!!.second, 0.001f)
+    }
+
     // ── Track drag – end ─────────────────────────────────────────────
 
     @Test

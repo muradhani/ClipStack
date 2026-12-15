@@ -28,6 +28,10 @@ interface PlaybackController {
     fun setMainTrimFraction(start: Float, end: Float)
     fun getMainTrimRange(): Pair<Float, Float>
 
+    /** Visible range of the gameplay/subtitle tracks, as fractions of the main source duration. */
+    fun setTrackRangeFraction(track: TrackType, start: Float, end: Float) {}
+    fun getTrackRangeFraction(track: TrackType): Pair<Float, Float> = 0f to 1f
+
     fun getOutputAspectRatio(): Pair<Float, Float>
     fun setOutputAspectRatio(width: Float, height: Float)
 
