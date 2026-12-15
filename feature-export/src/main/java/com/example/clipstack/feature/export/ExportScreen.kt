@@ -46,8 +46,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -93,6 +95,12 @@ fun ExportScreen(
     var resolution by remember { mutableStateOf("1080p") }
     var fps by remember { mutableIntStateOf(60) }
     var quality by remember { mutableStateOf("Best") }
+    var useHevc by remember { mutableStateOf(false) }
+    var sourceFps by remember { mutableFloatStateOf(0f) }
+    val hevcSupported = remember { viewModel.isHevcSupported() }
+    LaunchedEffect(Unit) { sourceFps = viewModel.probeSourceFps() }
+    // A source can't be upsampled; this is the rate the file will really have.
+    val sourceIsSlower = sourceFps > 0f && sourceFps < fps - 1.5f
 
     val exportState by viewModel.state.collectAsState()
 
@@ -110,22 +118,22 @@ fun ExportScreen(
     // mid-export no longer discards progress.
     DisposableEffect(Unit) { onDispose { viewModel.reset() } }
 
-    val qualityPresets = remember(resolution, fps, videoDurationMs) {
+    val qualityPresets = remember(resolution, fps, videoDurationMs, sourceFps, useHevc) {
         listOf(
             QualityPreset("Good", "Good", "Balanced quality for quick exports",
-                ExportViewModel.formatFileSize(ExportViewModel.estimateFileSize("Good", resolution, fps, videoDurationMs)),
+                ExportViewModel.formatFileSize(ExportViewModel.estimateFileSize("Good", resolution, fps, videoDurationMs, sourceFps, useHevc)),
                 Icons.Default.HighQuality),
             QualityPreset("Best", "Best", "Sharper details with smooth playback",
-                ExportViewModel.formatFileSize(ExportViewModel.estimateFileSize("Best", resolution, fps, videoDurationMs)),
+                ExportViewModel.formatFileSize(ExportViewModel.estimateFileSize("Best", resolution, fps, videoDurationMs, sourceFps, useHevc)),
                 Icons.Default.AutoAwesome),
             QualityPreset("Ultra", "Ultra", "Maximum bitrate for final delivery",
-                ExportViewModel.formatFileSize(ExportViewModel.estimateFileSize("Ultra", resolution, fps, videoDurationMs)),
+                ExportViewModel.formatFileSize(ExportViewModel.estimateFileSize("Ultra", resolution, fps, videoDurationMs, sourceFps, useHevc)),
                 Icons.Default.Bolt)
         )
     }
 
-    val estimatedSize = remember(resolution, fps, quality, videoDurationMs) {
-        val bytes = ExportViewModel.estimateFileSize(quality, resolution, fps, videoDurationMs)
+    val estimatedSize = remember(resolution, fps, quality, videoDurationMs, sourceFps, useHevc) {
+        val bytes = ExportViewModel.estimateFileSize(quality, resolution, fps, videoDurationMs, sourceFps, useHevc)
         ExportViewModel.formatFileSize(bytes)
     }
 
@@ -196,6 +204,34 @@ fun ExportScreen(
                     }
                 }
 
+                if (sourceIsSlower) {
+                    Text(
+                        text = "Your video is %d fps, so exporting at %d fps won't look any smoother. The file keeps the source frame rate."
+                            .format(sourceFps.roundToInt(), fps),
+                        color = colors.mu,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = (-10).dp)
+                    )
+                }
+
+                if (hevcSupported) {
+                    ExportSectionLabel("CODEC")
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        FpsChip(
+                            modifier = Modifier.weight(1f),
+                            label = "H.264",
+                            selected = !useHevc,
+                            onClick = { useHevc = false }
+                        )
+                        FpsChip(
+                            modifier = Modifier.weight(1f),
+                            label = "HEVC · smaller",
+                            selected = useHevc,
+                            onClick = { useHevc = true }
+                        )
+                    }
+                }
+
                 ExportSectionLabel("QUALITY PRESET")
                 Surface(
                     shape = RoundedCornerShape(24.dp),
@@ -229,7 +265,7 @@ fun ExportScreen(
 
                 Button(
                     onClick = {
-                        viewModel.startExport(resolution, fps, quality)
+                        viewModel.startExport(resolution, fps, quality, useHevc && hevcSupported)
                     },
                     modifier = Modifier
                         .fillMaxWidth()

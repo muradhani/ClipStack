@@ -3,6 +3,7 @@ package com.example.clipstack.feature.export
 import android.app.Application
 import android.content.ContentValues
 import android.content.Intent
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -11,6 +12,9 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.clipstack.core.export.HEVC_BITRATE_SCALE
+import com.example.clipstack.core.export.effectiveBitrate
+import com.example.clipstack.core.export.hasHevcEncoder
 import com.example.clipstack.core.renderer.EditorEngine
 import com.example.clipstack.data.BillingManager
 import com.example.clipstack.data.SettingsRepository
@@ -39,7 +43,7 @@ class ExportViewModel(
      */
     val state: StateFlow<ExportState> = ExportController.state
 
-    fun startExport(resolution: String, fps: Int, quality: String) {
+    fun startExport(resolution: String, fps: Int, quality: String, useHevc: Boolean = false) {
         // Claim the slot synchronously — building the config below suspends on
         // DataStore, and a second tap in that window must not start a second export.
         if (!ExportController.beginSetup()) return
@@ -51,7 +55,7 @@ class ExportViewModel(
 
         viewModelScope.launch(handler) {
             try {
-                buildAndSubmit(resolution, fps, quality)
+                buildAndSubmit(resolution, fps, quality, useHevc)
             } catch (cancellation: CancellationException) {
                 // The handler is never invoked for cancellation, so release the
                 // claim here — otherwise the process-wide controller stays in
@@ -62,7 +66,7 @@ class ExportViewModel(
         }
     }
 
-    private suspend fun buildAndSubmit(resolution: String, fps: Int, quality: String) {
+    private suspend fun buildAndSubmit(resolution: String, fps: Int, quality: String, useHevc: Boolean) {
         val isPro = settingsRepository.isProUser.first()
         if (!isPro && (resolution == "1080p" || fps == 60)) {
             ExportController.publishError("1080p/60fps is a Pro feature")
@@ -125,6 +129,7 @@ class ExportViewModel(
             subtitleStartFrac = subtitleRange.first,
             subtitleEndFrac = subtitleRange.second,
             useHardwareAcceleration = hwAccel,
+            useHevc = useHevc,
             isPro = isPro
         )
 
@@ -139,6 +144,33 @@ class ExportViewModel(
                 Log.e(TAG, "Could not start export service", error)
                 ExportController.publishError("Could not start export")
             }
+    }
+
+    /** Whether this device can encode HEVC (the codec option is hidden when it can't). */
+    fun isHevcSupported(): Boolean = runCatching { hasHevcEncoder() }.getOrDefault(false)
+
+    /**
+     * Frame rate of the main video, or 0 when it can't be read. Used to tell the user
+     * that a 60 fps export of a 30 fps clip is not actually smoother.
+     */
+    suspend fun probeSourceFps(): Float {
+        val uri = videoEngine.getMainVideoUri() ?: return 0f
+        return withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(application, uri)
+                val durationMs = retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                val frames = retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toLongOrNull() ?: 0L
+                if (durationMs > 0 && frames > 0) frames * 1000f / durationMs else 0f
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not probe source fps", e)
+                0f
+            } finally {
+                retriever.release()
+            }
+        }
     }
 
     /**
@@ -218,35 +250,45 @@ class ExportViewModel(
         }
     }
 
-    /** Specific Intent for Instagram Reels. */
-    fun createInstagramReelsIntent(): Intent? {
+    private fun exportedFileUri(): Uri? {
         val filePath = (state.value as? ExportState.Done)?.filePath ?: return null
         val file = File(filePath)
         if (!file.exists()) return null
-        val uri = FileProvider.getUriForFile(application, "${application.packageName}.fileprovider", file)
+        return FileProvider.getUriForFile(application, "${application.packageName}.fileprovider", file)
+    }
 
-        return Intent("com.instagram.share.ADD_TO_REEL").apply {
+    private fun isInstalled(packageName: String): Boolean = runCatching {
+        application.packageManager.getPackageInfo(packageName, 0)
+    }.isSuccess
+
+    /**
+     * Intent that targets the first installed app out of [packages], or a plain share
+     * intent (for a chooser) when none is installed, so the button never dead-ends.
+     */
+    private fun socialIntent(packages: List<String>, action: String = Intent.ACTION_SEND): SocialIntent? {
+        val uri = exportedFileUri() ?: return null
+        val target = packages.firstOrNull(::isInstalled)
+        val intent = Intent(action).apply {
             type = "video/mp4"
             putExtra(Intent.EXTRA_STREAM, uri)
-            setPackage("com.instagram.android")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (target != null) setPackage(target)
+        }
+        return SocialIntent(intent, target)
+    }
+
+    /** Intent for Instagram Reels; falls back to the generic share sheet. */
+    fun createInstagramReelsIntent(): SocialIntent? {
+        val installed = INSTAGRAM_PACKAGES.firstOrNull(::isInstalled)
+        return if (installed != null) {
+            socialIntent(listOf(installed), "com.instagram.share.ADD_TO_REEL")
+        } else {
+            socialIntent(emptyList())
         }
     }
 
-    /** Specific Intent for TikTok. */
-    fun createTikTokIntent(): Intent? {
-        val filePath = (state.value as? ExportState.Done)?.filePath ?: return null
-        val file = File(filePath)
-        if (!file.exists()) return null
-        val uri = FileProvider.getUriForFile(application, "${application.packageName}.fileprovider", file)
-
-        return Intent(Intent.ACTION_SEND).apply {
-            type = "video/mp4"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            setPackage("com.zhiliaoapp.musically")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-    }
+    /** Intent for TikTok (global and regional builds); falls back to the generic share sheet. */
+    fun createTikTokIntent(): SocialIntent? = socialIntent(TIKTOK_PACKAGES)
 
     fun purchasePro(activity: android.app.Activity) {
         billingManager.purchasePro(activity)
@@ -260,8 +302,17 @@ class ExportViewModel(
         ExportController.reset()
     }
 
+    /** [targetPackage] is null when the app isn't installed and [intent] is a generic share. */
+    class SocialIntent(val intent: Intent, val targetPackage: String?)
+
     companion object {
         private const val TAG = "ExportViewModel"
+        private val INSTAGRAM_PACKAGES = listOf("com.instagram.android")
+        private val TIKTOK_PACKAGES = listOf(
+            "com.zhiliaoapp.musically", // TikTok (global)
+            "com.ss.android.ugc.trill", // TikTok (Asia)
+            "com.ss.android.ugc.aweme"  // Douyin
+        )
         private const val EXPORT_CACHE_DIR = "exports"
 
         /** How many previous exports to keep on disk before the oldest are dropped. */
@@ -304,8 +355,17 @@ class ExportViewModel(
         /**
          * Estimates the output file size in bytes for given export parameters.
          */
-        fun estimateFileSize(quality: String, resolution: String, fps: Int, durationMs: Long): Long {
-            val bitrate = calculateBitrate(quality, resolution, fps)
+        fun estimateFileSize(
+            quality: String,
+            resolution: String,
+            fps: Int,
+            durationMs: Long,
+            sourceFps: Float = 0f,
+            useHevc: Boolean = false
+        ): Long {
+            // Mirror what the exporter really does: scale for a slower source, then for HEVC.
+            var bitrate = effectiveBitrate(calculateBitrate(quality, resolution, fps), fps, sourceFps)
+            if (useHevc) bitrate = (bitrate * HEVC_BITRATE_SCALE).toInt()
             val durationSec = if (durationMs > 0) durationMs / 1000.0 else 30.0
             // Add ~5% overhead for container + audio
             return ((bitrate * durationSec / 8) * 1.05).toLong()

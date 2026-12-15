@@ -600,7 +600,10 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
             return current
         }
         current?.cleanup()
-        return ClipRenderer(context, clip).apply { prepare(isMaster) }
+        return ClipRenderer(context, clip).apply {
+            if (!isMaster) loopOriginMs = { (gameplayRange.first * getDurationMs()).toLong() }
+            prepare(isMaster)
+        }
     }
 
     override fun onSurfaceCreated() {

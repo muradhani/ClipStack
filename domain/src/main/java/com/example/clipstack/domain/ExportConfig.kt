@@ -21,5 +21,7 @@ data class ExportConfig(
     val subtitleStartFrac: Float = 0f,
     val subtitleEndFrac: Float = 1f,
     val useHardwareAcceleration: Boolean = true,
+    /** Encode as HEVC (smaller files) when the device has an encoder; otherwise H.264. */
+    val useHevc: Boolean = false,
     val isPro: Boolean = false
 )

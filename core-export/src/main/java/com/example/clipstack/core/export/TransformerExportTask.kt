@@ -40,6 +40,7 @@ import com.example.clipstack.domain.LayoutType
 import com.example.clipstack.domain.Subtitle
 import com.example.clipstack.domain.ExportConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -73,33 +74,6 @@ class TransformerExportTask(
         val sourceFps = mainInfo?.frameRate ?: 0f
         val bitRate = effectiveBitrate(config.bitRate, config.fps, sourceFps)
 
-        val encoderSettings = VideoEncoderSettings.Builder()
-            .setBitrate(bitRate)
-            // Constant bitrate makes the chosen quality preset predictable; the default
-            // variable mode can overshoot or undershoot the target by a large factor.
-            .setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
-            .build()
-        val encoderFactory = DefaultEncoderFactory.Builder(context)
-            .setRequestedVideoEncoderSettings(encoderSettings)
-            .setVideoEncoderSelector(codecSelector(config.useHardwareAcceleration))
-            .build()
-
-        val transformerBuilder = Transformer.Builder(context)
-            .setVideoMimeType(MimeTypes.VIDEO_H264)
-            .setAudioMimeType(MimeTypes.AUDIO_AAC)
-            .setEncoderFactory(encoderFactory)
-        if (!config.useHardwareAcceleration) {
-            transformerBuilder.setAssetLoaderFactory(
-                DefaultAssetLoaderFactory(
-                    context,
-                    DefaultDecoderFactory.Builder(context)
-                        .setMediaCodecSelector(softwareFirstDecoderSelector)
-                        .build(),
-                    Clock.DEFAULT
-                )
-            )
-        }
-        val transformer = transformerBuilder.build()
         val totalDurationUs = mainInfo?.durationUs ?: 0L
         // A failed metadata read returns 0; clipping to 0..0 would export an
         // empty file, so fall back to the untrimmed video.
@@ -178,30 +152,63 @@ class TransformerExportTask(
 
         // 4. Gameplay Sequence
         val gameplaySequence = if (gameplayEnabled) {
-            val gpEditedItem = EditedMediaItem.Builder(MediaItem.fromUri(checkNotNull(gpUri)))
-                .setRemoveAudio(config.gameplayVolume == 0f)
-                .setEffects(
-                    Effects(
-                        if (config.gameplayVolume > 0f && config.gameplayVolume != 1f) {
-                            ImmutableList.of(createAudioProcessor(config.gameplayVolume))
-                        } else {
-                            ImmutableList.of()
-                        },
-                        ImmutableList.of<Effect>(
-                            Presentation.createForWidthAndHeight(
-                                checkNotNull(gpFit).width,
-                                gpFit.height,
-                                regionFit
-                            )
+            val gpEffects = {
+                Effects(
+                    if (config.gameplayVolume > 0f && config.gameplayVolume != 1f) {
+                        ImmutableList.of(createAudioProcessor(config.gameplayVolume))
+                    } else {
+                        ImmutableList.of()
+                    },
+                    ImmutableList.of<Effect>(
+                        Presentation.createForWidthAndHeight(
+                            checkNotNull(gpFit).width,
+                            gpFit.height,
+                            regionFit
                         )
                     )
                 )
-                .build()
-            // Looping keeps a short gameplay clip covering the whole video, and
-            // stops a long one from padding the export with dead frames.
-            EditedMediaItemSequence.Builder(gpEditedItem)
-                .setIsLooping(true)
-                .build()
+            }
+            fun gpItem(clip: MediaItem.ClippingConfiguration? = null): EditedMediaItem =
+                EditedMediaItem.Builder(
+                    MediaItem.Builder()
+                        .setUri(checkNotNull(gpUri))
+                        .apply { if (clip != null) setClippingConfiguration(clip) }
+                        .build()
+                )
+                    .setRemoveAudio(config.gameplayVolume == 0f)
+                    .setEffects(gpEffects())
+                    .build()
+
+            val gpVisibleStartUs = (config.gameplayStartFrac * totalDurationUs).toLong() - trimStartUs
+            val exportDurationUs = if (isTrimmed) trimEndUs - trimStartUs else totalDurationUs
+            val explicitItems = gameplayLoopPlan(
+                gpDurationUs = gpInfo?.durationUs ?: 0L,
+                visibleStartUs = gpVisibleStartUs,
+                exportDurationUs = exportDurationUs
+            )
+            if (explicitItems != null) {
+                // The clip has to start from its own beginning where it becomes visible, so the
+                // loop is laid out as explicit items with the first one entered part-way through.
+                EditedMediaItemSequence.Builder(
+                    explicitItems.map { piece ->
+                        gpItem(
+                            if (piece.isWhole) {
+                                null
+                            } else {
+                                MediaItem.ClippingConfiguration.Builder()
+                                    .setStartPositionUs(piece.startUs)
+                                    .setEndPositionUs(piece.endUs)
+                                    .build()
+                            }
+                        )
+                    }
+                ).build()
+            } else {
+                // Unknown or tiny durations: loop the clip from its beginning instead.
+                EditedMediaItemSequence.Builder(gpItem())
+                    .setIsLooping(true)
+                    .build()
+            }
         } else {
             null
         }
@@ -327,39 +334,122 @@ class TransformerExportTask(
         }
         val composition = compositionBuilder.build()
 
-        // Start polling progress in a separate coroutine
+        val exportDurationUs = if (isTrimmed) trimEndUs - trimStartUs else totalDurationUs
+        val wantHevc = config.useHevc && hasHevcEncoder()
+        val attempts = encoderAttempts(wantHevc, config.useHardwareAcceleration)
+        var attemptIndex = 0
+        while (true) {
+            val attempt = attempts[attemptIndex]
+            val transformer = buildTransformer(attempt, bitRate)
+            try {
+                return@withContext runTransformer(transformer, composition, bitRate, exportDurationUs, onProgress)
+            } catch (e: ExportException) {
+                attemptIndex++
+                if (!isEncoderFailure(e.errorCode) || attemptIndex >= attempts.size) throw e
+                android.util.Log.w(
+                    "TransformerExport",
+                    "Encoder setup $attempt failed (${e.errorCodeName}); retrying with ${attempts[attemptIndex]}",
+                    e
+                )
+                java.io.File(outputPath).delete()
+            }
+        }
+        @Suppress("UNREACHABLE_CODE")
+        error("unreachable")
+    }
+
+    private fun buildTransformer(attempt: EncoderAttempt, bitRate: Int): Transformer {
+        val encoderSettings = VideoEncoderSettings.Builder()
+            .setBitrate(if (attempt.hevc) (bitRate * HEVC_BITRATE_SCALE).toInt() else bitRate)
+            .apply {
+                // Constant bitrate makes the chosen quality preset predictable; the default
+                // variable mode can overshoot or undershoot the target by a large factor.
+                if (attempt.cbr) setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+            }
+            .build()
+        val encoderFactory = DefaultEncoderFactory.Builder(context)
+            .setRequestedVideoEncoderSettings(encoderSettings)
+            .setVideoEncoderSelector(codecSelector(attempt.hardware))
+            .build()
+
+        val builder = Transformer.Builder(context)
+            .setVideoMimeType(if (attempt.hevc) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264)
+            .setAudioMimeType(MimeTypes.AUDIO_AAC)
+            .setEncoderFactory(encoderFactory)
+        if (!attempt.hardware) {
+            builder.setAssetLoaderFactory(
+                DefaultAssetLoaderFactory(
+                    context,
+                    DefaultDecoderFactory.Builder(context)
+                        .setMediaCodecSelector(softwareFirstDecoderSelector)
+                        .build(),
+                    Clock.DEFAULT
+                )
+            )
+        }
+        return builder.build()
+    }
+
+    private suspend fun runTransformer(
+        transformer: Transformer,
+        composition: Composition,
+        bitRate: Int,
+        exportDurationUs: Long,
+        onProgress: (Float) -> Unit
+    ): ExportResult = coroutineScope {
+        // Looping inputs (the music track) make Transformer report no progress at all, so when
+        // it does not, estimate from how much of the expected file size has been written.
+        val expectedBytes = if (exportDurationUs > 0L) {
+            (bitRate + AUDIO_BITRATE) / 8.0 * exportDurationUs / 1_000_000.0
+        } else {
+            0.0
+        }
         val progressJob = launch {
             val progressHolder = androidx.media3.transformer.ProgressHolder()
+            var shown = 0f
             while (isActive) {
                 val state = transformer.getProgress(progressHolder)
-                if (state != Transformer.PROGRESS_STATE_WAITING_FOR_AVAILABILITY) {
-                    onProgress(progressHolder.progress / 100f)
+                val next = when (state) {
+                    Transformer.PROGRESS_STATE_AVAILABLE -> progressHolder.progress / 100f
+                    Transformer.PROGRESS_STATE_UNAVAILABLE ->
+                        if (expectedBytes > 0.0) {
+                            (java.io.File(outputPath).length() / expectedBytes).toFloat()
+                                .coerceAtMost(ESTIMATED_PROGRESS_CAP)
+                        } else {
+                            null
+                        }
+                    else -> null
+                }
+                if (next != null) {
+                    shown = maxOf(shown, next)
+                    onProgress(shown)
                 }
                 delay(200)
             }
         }
 
-        val result = suspendCancellableCoroutine<ExportResult> { continuation ->
-            val listener = object : Listener {
-                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                    if (continuation.isActive) continuation.resume(exportResult)
+        try {
+            suspendCancellableCoroutine<ExportResult> { continuation ->
+                val listener = object : Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        if (continuation.isActive) continuation.resume(exportResult)
+                    }
+
+                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                        if (continuation.isActive) continuation.resumeWithException(exportException)
+                    }
+                }
+                transformer.addListener(listener)
+
+                continuation.invokeOnCancellation {
+                    transformer.cancel()
                 }
 
-                override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
-                    if (continuation.isActive) continuation.resumeWithException(exportException)
-                }
+                transformer.start(composition, outputPath)
             }
-            transformer.addListener(listener)
-
-            continuation.invokeOnCancellation {
-                transformer.cancel()
-            }
-
-            transformer.start(composition, outputPath)
+        } finally {
+            progressJob.cancel()
         }
-
-        progressJob.cancel()
-        result
     }
 
     private fun createAudioProcessor(volume: Float): AudioProcessor {
@@ -476,6 +566,8 @@ class TransformerExportTask(
     private companion object {
         /** Slack for sources reporting e.g. 29.97 against a 30 fps request. */
         const val FPS_TOLERANCE = 1.5f
+        const val AUDIO_BITRATE = 128_000
+        const val ESTIMATED_PROGRESS_CAP = 0.97f
 
         /**
          * Rebases a subtitle onto the trimmed timeline.
@@ -530,7 +622,7 @@ internal fun layoutRegions(layout: LayoutType): LayoutRegions = when (layout) {
  * Bitrate budget for the frame rate that will really be encoded: a source slower than the
  * requested rate is not upsampled, so it needs proportionally less data (never below half).
  */
-internal fun effectiveBitrate(requestedBitrate: Int, requestedFps: Int, sourceFps: Float): Int {
+fun effectiveBitrate(requestedBitrate: Int, requestedFps: Int, sourceFps: Float): Int {
     if (sourceFps <= 0f || requestedFps <= 0 || sourceFps >= requestedFps) return requestedBitrate
     return (requestedBitrate * (sourceFps / requestedFps).coerceAtLeast(0.5f)).toInt()
 }
@@ -675,4 +767,67 @@ internal fun shiftSubtitleIntoTrim(
         (clamped - trimStartMs).coerceAtLeast(0L)
     }
     return subtitle.copy(startTimeMs = newStart, endTimeMs = newEnd)
+}
+
+internal data class EncoderAttempt(val hevc: Boolean, val cbr: Boolean, val hardware: Boolean)
+
+/**
+ * Encoder setups to try in order: what was asked for first, then progressively safer ones
+ * (variable bitrate, H.264, the other hardware/software choice) for devices that reject it.
+ */
+internal fun encoderAttempts(hevc: Boolean, hardware: Boolean): List<EncoderAttempt> = listOf(
+    EncoderAttempt(hevc, cbr = true, hardware = hardware),
+    EncoderAttempt(hevc, cbr = false, hardware = hardware),
+    EncoderAttempt(hevc = false, cbr = false, hardware = hardware),
+    EncoderAttempt(hevc = false, cbr = false, hardware = !hardware)
+).distinct()
+
+internal fun isEncoderFailure(errorCode: Int): Boolean =
+    errorCode == ExportException.ERROR_CODE_ENCODER_INIT_FAILED ||
+        errorCode == ExportException.ERROR_CODE_ENCODING_FORMAT_UNSUPPORTED ||
+        errorCode == ExportException.ERROR_CODE_ENCODING_FAILED
+
+/** HEVC reaches H.264's quality at roughly this share of the bitrate. */
+const val HEVC_BITRATE_SCALE = 0.7f
+
+fun hasHevcEncoder(): Boolean =
+    EncoderSelector.DEFAULT.selectEncoderInfos(MimeTypes.VIDEO_H265).isNotEmpty()
+
+/** A stretch of the gameplay clip: the whole clip, or [startUs]..[endUs] of it. */
+internal data class GameplayPiece(val startUs: Long, val endUs: Long, val clipDurationUs: Long) {
+    val isWhole: Boolean get() = startUs == 0L && endUs >= clipDurationUs
+}
+
+private const val MAX_GAMEPLAY_PIECES = 40
+private const val MIN_GAMEPLAY_PIECE_US = 100_000L
+
+/**
+ * Lays a looping gameplay clip out as explicit pieces that exactly cover the export, so that the
+ * clip is at its own start when it becomes visible at [visibleStartUs] (export time, may be
+ * negative when it became visible before the trim start). Returns null when the durations are
+ * unknown or the clip is so short that it would need too many pieces.
+ */
+internal fun gameplayLoopPlan(
+    gpDurationUs: Long,
+    visibleStartUs: Long,
+    exportDurationUs: Long
+): List<GameplayPiece>? {
+    if (gpDurationUs <= 0L || exportDurationUs <= 0L) return null
+    if (exportDurationUs / gpDurationUs + 2 > MAX_GAMEPLAY_PIECES) return null
+    val pieces = mutableListOf<GameplayPiece>()
+    var covered = 0L
+    val entry = Math.floorMod(-visibleStartUs, gpDurationUs)
+    if (entry > 0L && gpDurationUs - entry >= MIN_GAMEPLAY_PIECE_US) {
+        val end = minOf(gpDurationUs, entry + exportDurationUs)
+        pieces += GameplayPiece(entry, end, gpDurationUs)
+        covered += end - entry
+    }
+    while (covered < exportDurationUs) {
+        val remaining = exportDurationUs - covered
+        if (remaining < MIN_GAMEPLAY_PIECE_US) break
+        val end = minOf(gpDurationUs, remaining)
+        pieces += GameplayPiece(0L, end, gpDurationUs)
+        covered += end
+    }
+    return pieces.ifEmpty { null }
 }

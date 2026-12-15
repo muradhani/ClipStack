@@ -408,20 +408,28 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             onTikTok = {
-                                exportViewModel.createTikTokIntent()?.let { intent ->
+                                exportViewModel.createTikTokIntent()?.let { social ->
                                     try {
-                                        startActivity(intent)
+                                        if (social.targetPackage != null) {
+                                            startActivity(social.intent)
+                                        } else {
+                                            startActivity(Intent.createChooser(social.intent, "Share to TikTok"))
+                                        }
                                     } catch (e: Exception) {
-                                        Toast.makeText(this@MainActivity, "TikTok not installed", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(this@MainActivity, "Couldn't open TikTok", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             },
                             onInstagram = {
-                                exportViewModel.createInstagramReelsIntent()?.let { intent ->
+                                exportViewModel.createInstagramReelsIntent()?.let { social ->
                                     try {
-                                        startActivity(intent)
+                                        if (social.targetPackage != null) {
+                                            startActivity(social.intent)
+                                        } else {
+                                            startActivity(Intent.createChooser(social.intent, "Share to Instagram"))
+                                        }
                                     } catch (e: Exception) {
-                                        Toast.makeText(this@MainActivity, "Instagram not installed", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(this@MainActivity, "Couldn't open Instagram", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             }

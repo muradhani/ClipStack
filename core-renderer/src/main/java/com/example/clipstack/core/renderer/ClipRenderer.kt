@@ -32,6 +32,8 @@ class ClipRenderer(
     // Non-master clips (gameplay) loop so a short clip keeps covering the whole
     // video, matching what the exporter does.
     private var loops = false
+    /** Timeline position at which a looping clip starts from its own beginning. */
+    var loopOriginMs: () -> Long = { 0L }
     @Volatile private var lastPositionMs: Long = 0L
     private val oesRenderer = OesRenderer()
     private val surfaceLatch = VideoSurfaceLatch()
@@ -99,10 +101,15 @@ class ClipRenderer(
         oesRenderer.setup()
     }
 
-    /** Maps a timeline position onto this clip when it loops; unknown duration leaves it untouched. */
+    /**
+     * Maps a timeline position onto this clip when it loops, counting from [loopOriginMs] so the
+     * clip starts at its beginning where it becomes visible, as in the export; unknown duration
+     * leaves the position untouched.
+     */
     private fun loopedPositionMs(positionMs: Long): Long {
         val durationMs = lastDurationMs
-        return if (loops && durationMs > 0 && positionMs >= durationMs) positionMs % durationMs else positionMs
+        if (!loops || durationMs <= 0) return positionMs
+        return Math.floorMod(positionMs - loopOriginMs(), durationMs)
     }
 
     private suspend fun runOnPlayerThreadSuspend(action: () -> Unit) {
