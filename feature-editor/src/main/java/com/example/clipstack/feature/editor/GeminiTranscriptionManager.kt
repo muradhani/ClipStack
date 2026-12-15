@@ -103,15 +103,18 @@ class GeminiTranscriptionManager(private val context: Context) {
 
         val prompt = """
             Transcribe the audio provided. 
-            Spoken language: Arabic (Egyptian dialect) and English.
+            Detect the spoken language(s) automatically and transcribe in the language
+            actually spoken. Do not translate. If the speaker switches languages,
+            keep each part in its original language.
             
-            Expected JSON format:
+            Expected JSON format (timestamps in milliseconds from the start of the audio):
             [
-              {"text": "بص يا باشا", "start_ms": 0, "end_ms": 1500},
-              {"text": "this is amazing", "start_ms": 1500, "end_ms": 3000}
+              {"text": "first few words", "start_ms": 0, "end_ms": 1500},
+              {"text": "next few words", "start_ms": 1500, "end_ms": 3000}
             ]
             
             Transcribe EVERY word spoken. Do not skip any part of the audio.
+            If there is no speech, return an empty array: [].
         """.trimIndent()
 
         val response = try {

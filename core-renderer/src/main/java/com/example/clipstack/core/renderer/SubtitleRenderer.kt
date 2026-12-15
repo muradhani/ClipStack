@@ -31,7 +31,7 @@ class SubtitleRenderer {
             
             // 1. Calculate natural scale (fraction of screen)
             // Base size is 128f. GL quad width is 2.0, so ScaleX = Fraction matches.
-            val sizeFactor = subtitle.fontSize / 128f
+            val sizeFactor = sizeFactor(subtitle.fontSize, canvasHeight)
             var scaleX = (cache.width.toFloat() / canvasWidth.toFloat()) * sizeFactor
             var scaleY = (cache.height.toFloat() / canvasHeight.toFloat()) * sizeFactor
             
@@ -69,6 +69,14 @@ class SubtitleRenderer {
             bitmap.recycle()
             res
         }
+    }
+
+    companion object {
+        /** Font sizes are defined for a 720px-high frame; the exporter scales them the same way. */
+        const val REFERENCE_HEIGHT = 720f
+
+        fun sizeFactor(fontSize: Float, canvasHeight: Int): Float =
+            fontSize / 128f * (canvasHeight / REFERENCE_HEIGHT)
     }
 
     fun clearCache() {

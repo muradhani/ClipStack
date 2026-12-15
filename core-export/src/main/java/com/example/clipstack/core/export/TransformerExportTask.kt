@@ -298,6 +298,12 @@ class TransformerExportTask(
         subtitles.forEach { sub ->
             val scaledSub = sub.copy(fontSize = sub.fontSize * scaleFactor)
             val bitmap = generator.generateBitmap(scaledSub)
+            val fitScale = fitScale(
+                bitmap.width.toFloat() / config.width,
+                bitmap.height.toFloat() / config.height,
+                sub.widthFraction,
+                sub.heightFraction
+            )
             // Media3 OverlaySettings uses normalized coordinates (-1 to 1)
             // Subtitle positionX/Y are 0 to 1.
             val x = (sub.positionX * 2f) - 1f
@@ -313,6 +319,7 @@ class TransformerExportTask(
             overlays.add(TimedBitmapOverlay(
                 bitmap,
                 x, y,
+                fitScale,
                 sub.startTimeMs * 1000L,
                 endTimeUs
             ))
@@ -325,6 +332,7 @@ class TransformerExportTask(
         private val bitmap: Bitmap,
         private val anchorX: Float,
         private val anchorY: Float,
+        private val scale: Float,
         private val startTimeUs: Long,
         private val endTimeUs: Long
     ) : BitmapOverlay() {
@@ -334,6 +342,7 @@ class TransformerExportTask(
             val alpha = if (presentationTimeUs in startTimeUs..endTimeUs) 1f else 0f
             return OverlaySettings.Builder()
                 .setBackgroundFrameAnchor(anchorX, anchorY)
+                .setScale(scale, scale)
                 .setAlphaScale(alpha)
                 .build()
         }
@@ -378,6 +387,22 @@ class TransformerExportTask(
         fun Subtitle.shiftedInto(trimStartMs: Long, trimEndMs: Long): Subtitle? =
             shiftSubtitleIntoTrim(this, trimStartMs, trimEndMs)
     }
+}
+
+/**
+ * Shrink-to-fit factor (<= 1) so a caption stays within its width/height
+ * fractions of the frame, mirroring what the editor preview does.
+ */
+internal fun fitScale(
+    widthFrac: Float,
+    heightFrac: Float,
+    maxWidthFrac: Float,
+    maxHeightFrac: Float
+): Float {
+    var scale = 1f
+    if (widthFrac > maxWidthFrac) scale = maxWidthFrac / widthFrac
+    if (heightFrac * scale > maxHeightFrac) scale = maxHeightFrac / heightFrac
+    return scale
 }
 
 /**

@@ -28,7 +28,10 @@ class ClipRenderer(
     private var surfaceTexture: SurfaceTexture? = null
     private var player: ExoPlayer? = null
     private var playerLooper: Looper? = null
-    private var lastDurationMs: Long = 0L
+    @Volatile private var lastDurationMs: Long = 0L
+    // Non-master clips (gameplay) loop so a short clip keeps covering the whole
+    // video, matching what the exporter does.
+    private var loops = false
     @Volatile private var lastPositionMs: Long = 0L
     private val oesRenderer = OesRenderer()
     private val surfaceLatch = VideoSurfaceLatch()
@@ -48,6 +51,7 @@ class ClipRenderer(
     private var activePreviewVersion = Long.MIN_VALUE
 
     fun prepare(isMasterAudio: Boolean = false) {
+        loops = !isMasterAudio
         textureId = TextureUtils.createExternalTexture()
         surfaceTexture = SurfaceTexture(textureId)
         surfaceTexture?.setOnFrameAvailableListener(this)
@@ -83,7 +87,7 @@ class ClipRenderer(
         player = ExoPlayer.Builder(context).build().apply {
             setVideoSurface(Surface(surfaceTexture))
             setMediaItem(MediaItem.fromUri(clip.uri))
-            repeatMode = Player.REPEAT_MODE_OFF
+            repeatMode = if (isMasterAudio) Player.REPEAT_MODE_OFF else Player.REPEAT_MODE_ALL
             playWhenReady = false
             volume = if (isMasterAudio) 1.0f else 0.0f
             prepare()
@@ -91,6 +95,12 @@ class ClipRenderer(
         playerLooper = player?.applicationLooper
 
         oesRenderer.setup()
+    }
+
+    /** Maps a timeline position onto this clip when it loops; unknown duration leaves it untouched. */
+    private fun loopedPositionMs(positionMs: Long): Long {
+        val durationMs = lastDurationMs
+        return if (loops && durationMs > 0 && positionMs >= durationMs) positionMs % durationMs else positionMs
     }
 
     private suspend fun runOnPlayerThreadSuspend(action: () -> Unit) {
@@ -124,7 +134,7 @@ class ClipRenderer(
         activePausedTargetUs = Long.MIN_VALUE
         activePreviewTargetUs = Long.MIN_VALUE
         runOnPlayerThreadSuspend {
-            player?.seekTo(targetTimeUs / 1000)
+            player?.seekTo(loopedPositionMs(targetTimeUs / 1000))
             player?.playWhenReady = true
         }
     }
@@ -143,7 +153,7 @@ class ClipRenderer(
                 if (activePausedTargetUs != intent.positionUs) {
                     activePausedTargetUs = intent.positionUs
                     playerRef.pause()
-                    playerRef.seekTo(intent.positionUs / 1000)
+                    playerRef.seekTo(loopedPositionMs(intent.positionUs / 1000))
                 }
             }
             is RenderIntent.ShowPreview -> {
@@ -152,7 +162,7 @@ class ClipRenderer(
                     activePreviewTargetUs = intent.positionUs
                     activePreviewVersion = intent.requestVersion
                     playerRef.pause()
-                    playerRef.seekTo(intent.positionUs / 1000)
+                    playerRef.seekTo(loopedPositionMs(intent.positionUs / 1000))
                 }
             }
         }
@@ -170,7 +180,7 @@ class ClipRenderer(
 
     suspend fun seekTo(positionUs: Long) {
         runOnPlayerThreadSuspend {
-            player?.seekTo(positionUs / 1000)
+            player?.seekTo(loopedPositionMs(positionUs / 1000))
         }
         lastPresentedPreviewRequestVersion = Long.MIN_VALUE
         activePausedTargetUs = Long.MIN_VALUE

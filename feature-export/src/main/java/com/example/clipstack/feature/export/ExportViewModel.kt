@@ -169,9 +169,12 @@ class ExportViewModel(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values
             ) ?: return false
 
-            resolver.openOutputStream(uri)?.use { out ->
-                sourceFile.inputStream().use { it.copyTo(out) }
+            val out = resolver.openOutputStream(uri)
+            if (out == null) {
+                resolver.delete(uri, null, null)
+                return false
             }
+            out.use { sourceFile.inputStream().use { input -> input.copyTo(it) } }
             values.clear()
             values.put(MediaStore.Video.Media.IS_PENDING, 0)
             resolver.update(uri, values, null, null)

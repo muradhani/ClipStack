@@ -245,7 +245,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         
         if (width <= 0 || height <= 0) return 0f to 0f
         
-        val fontSizeFactor = activeSub.fontSize / 128f
+        val fontSizeFactor = SubtitleRenderer.sizeFactor(activeSub.fontSize, height)
         val strokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { 
             textSize = 128f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
@@ -559,6 +559,11 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         )
         System.arraycopy(matrices.mainMatrix, 0, mainMatrix, 0, mainMatrix.size)
         System.arraycopy(matrices.gameplayMatrix, 0, gameplayMatrix, 0, gameplayMatrix.size)
+        if (timeline.layout == LayoutType.FULL_SCREEN) {
+            // The exporter leaves gameplay out of FULL_SCREEN. The renderer is still
+            // drawn (to stay in sync) but collapsed, so it can't cover the main video.
+            android.opengl.Matrix.scaleM(gameplayMatrix, 0, 0f, 0f, 0f)
+        }
     }
 
     override fun onSurfaceDestroyed() {

@@ -66,7 +66,7 @@ fun LayoutSelectionScreen(
             LayoutInfo(LayoutType.TOP_BOTTOM, "Top & Bottom", "Classic split"),
             LayoutInfo(LayoutType.LEFT_RIGHT, "Left & Right", "Side by side"),
             LayoutInfo(LayoutType.PICTURE_IN_PICTURE, "Picture-in-Picture", "Overlay style"),
-            LayoutInfo(LayoutType.FULL_SCREEN, "Blurred Background", "Cinematic feel")
+            LayoutInfo(LayoutType.FULL_SCREEN, "Full Screen", "Main video only")
         )
 
         LazyVerticalGrid(
