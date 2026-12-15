@@ -2,6 +2,7 @@ package com.example.clipstack.core.export
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.media.MediaCodecInfo
 import androidx.annotation.OptIn
 import androidx.media3.common.Effect
 import androidx.media3.common.util.Clock
@@ -61,8 +62,22 @@ class TransformerExportTask(
         val gpUri = timeline.gameplayVideo?.uri
         val musicUri = config.musicUri
 
+        // 1. Probe sources
+        // Reading metadata opens the files, which must not happen on the main
+        // thread that Transformer requires the rest of this method to run on.
+        val mainInfo = withContext(Dispatchers.IO) { probeVideo(mainUri) }
+        val gpInfo = if (gpUri != null) withContext(Dispatchers.IO) { probeVideo(gpUri) } else null
+
+        // The output can't be smoother than the main video, so a 60 fps request on a
+        // 30 fps source would only waste bitrate; scale the budget to what is really encoded.
+        val sourceFps = mainInfo?.frameRate ?: 0f
+        val bitRate = effectiveBitrate(config.bitRate, config.fps, sourceFps)
+
         val encoderSettings = VideoEncoderSettings.Builder()
-            .setBitrate(config.bitRate)
+            .setBitrate(bitRate)
+            // Constant bitrate makes the chosen quality preset predictable; the default
+            // variable mode can overshoot or undershoot the target by a large factor.
+            .setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
             .build()
         val encoderFactory = DefaultEncoderFactory.Builder(context)
             .setRequestedVideoEncoderSettings(encoderSettings)
@@ -85,12 +100,6 @@ class TransformerExportTask(
             )
         }
         val transformer = transformerBuilder.build()
-
-        // 1. Probe sources
-        // Reading metadata opens the files, which must not happen on the main
-        // thread that Transformer requires the rest of this method to run on.
-        val mainInfo = withContext(Dispatchers.IO) { probeVideo(mainUri) }
-        val gpInfo = if (gpUri != null) withContext(Dispatchers.IO) { probeVideo(gpUri) } else null
         val totalDurationUs = mainInfo?.durationUs ?: 0L
         // A failed metadata read returns 0; clipping to 0..0 would export an
         // empty file, so fall back to the untrimmed video.
@@ -260,7 +269,11 @@ class TransformerExportTask(
             )
         )
 
-        compositionEffects.add(FrameDropEffect.createDefaultFrameDropEffect(config.fps.toFloat()))
+        // Only needed when the source is faster than the target; otherwise the drop
+        // effect just risks uneven frame spacing on e.g. 29.97 fps footage.
+        if (sourceFps <= 0f || sourceFps > config.fps + FPS_TOLERANCE) {
+            compositionEffects.add(FrameDropEffect.createDefaultFrameDropEffect(config.fps.toFloat()))
+        }
 
         // Subtitle timings are absolute positions in the source video, but
         // clipping re-bases the composition timeline to zero, so they have to be
@@ -443,10 +456,14 @@ class TransformerExportTask(
             val durationMs = retriever
                 .extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull() ?: 0L
+            val frameCount = retriever
+                .extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
+                ?.toLongOrNull() ?: 0L
             VideoInfo(
                 width = if (swap) rawHeight else rawWidth,
                 height = if (swap) rawWidth else rawHeight,
-                durationUs = durationMs * 1000L
+                durationUs = durationMs * 1000L,
+                frameRate = if (durationMs > 0 && frameCount > 0) frameCount * 1000f / durationMs else 0f
             )
         } catch (e: Exception) {
             android.util.Log.e("TransformerExport", "Failed to probe $uri", e)
@@ -457,6 +474,9 @@ class TransformerExportTask(
     }
 
     private companion object {
+        /** Slack for sources reporting e.g. 29.97 against a 30 fps request. */
+        const val FPS_TOLERANCE = 1.5f
+
         /**
          * Rebases a subtitle onto the trimmed timeline.
          *
@@ -469,7 +489,13 @@ class TransformerExportTask(
     }
 }
 
-internal data class VideoInfo(val width: Int, val height: Int, val durationUs: Long)
+internal data class VideoInfo(
+    val width: Int,
+    val height: Int,
+    val durationUs: Long,
+    /** Average frames per second, or 0 when unknown. */
+    val frameRate: Float = 0f,
+)
 
 /** A layout region: centre in NDC (-1..1, y up) and size as a fraction of the canvas. */
 internal data class LayoutRegion(
@@ -498,6 +524,15 @@ internal fun layoutRegions(layout: LayoutType): LayoutRegions = when (layout) {
         FULL_FRAME,
         LayoutRegion(0.6f, -0.6f, 0.3f, 0.3f)
     )
+}
+
+/**
+ * Bitrate budget for the frame rate that will really be encoded: a source slower than the
+ * requested rate is not upsampled, so it needs proportionally less data (never below half).
+ */
+internal fun effectiveBitrate(requestedBitrate: Int, requestedFps: Int, sourceFps: Float): Int {
+    if (sourceFps <= 0f || requestedFps <= 0 || sourceFps >= requestedFps) return requestedBitrate
+    return (requestedBitrate * (sourceFps / requestedFps).coerceAtLeast(0.5f)).toInt()
 }
 
 /** Layouts whose videos fill their half of the canvas; mirrors the editor preview. */
