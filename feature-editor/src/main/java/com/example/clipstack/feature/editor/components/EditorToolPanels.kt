@@ -18,9 +18,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import android.net.Uri
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CallSplit
+import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.GridView
@@ -67,13 +70,13 @@ import com.example.clipstack.domain.LayoutType
 /** Editor tools, in toolbar order. [hasPanel] tools expand an inline panel above the toolbar. */
 enum class EditorTool(val label: String, val icon: ImageVector) {
     Trim("Trim", Icons.Default.ContentCut),
-    Layout("Layout", Icons.Default.GridView),
-    Split("Split", Icons.Default.VerticalSplit),
+    Layout("Layout", Icons.Default.Layers),
+    Split("Split", Icons.Default.CallSplit),
     Crop("Crop", Icons.Default.Crop),
     Speed("Speed", Icons.Default.Speed),
     Audio("Audio", Icons.Default.MusicNote),
     Text("Text", Icons.Default.TextFields),
-    Overlay("Overlay", Icons.Default.Layers),
+    Overlay("Overlay", Icons.Default.PictureInPicture),
     Adjust("Adjust", Icons.Default.Tune),
 }
 
@@ -108,16 +111,16 @@ fun EditorToolBar(
                 val tint = if (active) selectedTint(colors) else colors.tx
                 Column(
                     modifier = Modifier
-                        .width(60.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .width(64.dp)
+                        .clip(RoundedCornerShape(14.dp))
                         .background(if (active) Violet.copy(alpha = 0.13f) else Color.Transparent)
                         .clickable { onSelect(tool) }
-                        .padding(vertical = 6.dp),
+                        .padding(vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(tool.icon, tool.label, tint = tint, modifier = Modifier.size(18.dp))
-                    Text(tool.label, color = tint, fontSize = 11.sp, fontFamily = DisplayFont, fontWeight = FontWeight.Medium, maxLines = 1)
+                    Icon(tool.icon, tool.label, tint = tint, modifier = Modifier.size(20.dp))
+                    Text(tool.label, color = tint, fontSize = 13.sp, fontFamily = DisplayFont, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
             }
         }
@@ -128,9 +131,10 @@ fun EditorToolBar(
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.s2)
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(colors.s1)
+                    .border(1.dp, colors.border, CircleShape)
                     .clickable(onClick = onMic),
                 contentAlignment = Alignment.Center,
             ) {
@@ -263,18 +267,18 @@ private fun Chip(
 ) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) Violet.copy(alpha = 0.16f) else colors.s2)
-            .border(1.5.dp, if (selected) Violet else Color.Transparent, RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) Violet else colors.s2)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
-            color = if (!enabled) colors.mu.copy(alpha = 0.5f) else if (selected) Violet else colors.tx,
+            color = if (!enabled) colors.mu.copy(alpha = 0.5f) else if (selected) Color.White else colors.mu,
             fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontFamily = MonoFont,
+            fontWeight = FontWeight.Medium,
         )
     }
 }
@@ -420,18 +424,14 @@ fun CropPanel(
     currentWidth: Float,
     currentHeight: Float,
     colors: ClipStackColors,
+    title: String,
     onRatio: (Float, Float) -> Unit,
     onMore: () -> Unit,
+    onApply: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        PanelHeader("Canvas ratio", "Frame shape of the exported video", colors, icon = EditorTool.Crop.icon) {
-            Text(
-                "More",
-                color = Violet,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.clickable(onClick = onMore),
-            )
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        PanelHeader("Crop", title, colors, icon = EditorTool.Crop.icon) {
+            ApplyPill(onApply)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CROP_RATIOS.forEach { (label, w, h) ->
@@ -439,6 +439,7 @@ fun CropPanel(
                 Chip(label, selected, colors, Modifier.weight(1f)) { onRatio(w, h) }
             }
         }
+        Chip("More ratios", false, colors, Modifier.fillMaxWidth(), onClick = onMore)
     }
 }
 

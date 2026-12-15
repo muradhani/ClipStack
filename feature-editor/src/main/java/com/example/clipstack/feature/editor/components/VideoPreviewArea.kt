@@ -50,7 +50,8 @@ fun VideoPreviewArea(
     onAspectRatio: () -> Unit,
     onSubtitles: () -> Unit,
     hitTestSubtitle: (Float, Float) -> Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showCropGuides: Boolean = false,
 ) {
     Box(
         modifier = modifier
@@ -69,6 +70,7 @@ fun VideoPreviewArea(
                 engine = videoEngine,
                 modifier = Modifier.fillMaxSize(),
             )
+            if (showCropGuides) CropGuides(Modifier.fillMaxSize().padding(10.dp))
 
             // Subtitle Bounding Box Overlay
             val subtitlePos = state.activeSubtitlePos
@@ -221,5 +223,30 @@ fun VideoPreviewArea(
                 }
             }
         }
+    }
+}
+
+/** Rule-of-thirds grid and corner brackets shown while the Crop tool is open. */
+@Composable
+private fun CropGuides(modifier: Modifier = Modifier) {
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val line = Color.White.copy(alpha = 0.55f)
+        val thin = 1.dp.toPx()
+        for (i in 1..2) {
+            val x = size.width * i / 3f
+            val y = size.height * i / 3f
+            drawLine(line, androidx.compose.ui.geometry.Offset(x, 0f), androidx.compose.ui.geometry.Offset(x, size.height), thin)
+            drawLine(line, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), thin)
+        }
+        val arm = 22.dp.toPx()
+        val bracket = 3.dp.toPx()
+        fun corner(cx: Float, cy: Float, dx: Float, dy: Float) {
+            drawLine(Color.White, androidx.compose.ui.geometry.Offset(cx, cy), androidx.compose.ui.geometry.Offset(cx + dx * arm, cy), bracket)
+            drawLine(Color.White, androidx.compose.ui.geometry.Offset(cx, cy), androidx.compose.ui.geometry.Offset(cx, cy + dy * arm), bracket)
+        }
+        corner(0f, 0f, 1f, 1f)
+        corner(size.width, 0f, -1f, 1f)
+        corner(0f, size.height, 1f, -1f)
+        corner(size.width, size.height, -1f, -1f)
     }
 }

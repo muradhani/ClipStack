@@ -8,10 +8,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBackIos
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Redo
-import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,8 +46,8 @@ fun EditorTopBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         CircleButton(
-            size = 32.dp,
-            color = colors.s2,
+            size = 36.dp,
+            color = Color.Transparent,
             onClick = {
                 if (state.isTrimMode) {
                     onIntent(EditorIntent.SetTrimMode(false))
@@ -56,7 +56,7 @@ fun EditorTopBar(
                 }
             },
         ) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = colors.tx, modifier = Modifier.size(18.dp))
+            Icon(Icons.AutoMirrored.Filled.ArrowBackIos, "Back", tint = colors.tx, modifier = Modifier.size(18.dp))
         }
 
         Text(
@@ -64,17 +64,17 @@ fun EditorTopBar(
             modifier = Modifier.weight(1f),
             color = colors.tx,
             fontFamily = DisplayFont,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold,
+            fontSize = 17.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
 
-        CircleButton(size = 32.dp, color = colors.s2, onClick = { onIntent(EditorIntent.Undo) }) {
-            Icon(Icons.Default.Undo, "Undo", tint = if (state.canUndo) colors.tx else colors.mu, modifier = Modifier.size(14.dp))
+        CircleButton(size = 36.dp, color = Color.Transparent, onClick = { onIntent(EditorIntent.Undo) }) {
+            Icon(Icons.Default.Replay, "Undo", tint = if (state.canUndo) colors.tx else colors.mu, modifier = Modifier.size(20.dp))
         }
-        CircleButton(size = 32.dp, color = colors.s2, onClick = { onIntent(EditorIntent.Redo) }) {
-            Icon(Icons.Default.Redo, "Redo", tint = if (state.canRedo) colors.tx else colors.mu, modifier = Modifier.size(14.dp))
+        CircleButton(size = 36.dp, color = Color.Transparent, onClick = { onIntent(EditorIntent.Redo) }) {
+            Icon(Icons.Default.Refresh, "Redo", tint = if (state.canRedo) colors.tx else colors.mu, modifier = Modifier.size(20.dp))
         }
 
         Surface(
@@ -87,17 +87,17 @@ fun EditorTopBar(
             },
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(Icons.Default.Download, null, tint = Color.White, modifier = Modifier.size(13.dp))
+                Icon(Icons.Default.Download, null, tint = Color.White, modifier = Modifier.size(16.dp))
                 Text(
                     text = "Export",
                     color = Color.White,
                     fontFamily = DisplayFont,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                 )
             }
         }

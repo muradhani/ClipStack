@@ -121,7 +121,8 @@ fun EditorScreen(
             onAspectRatio = onAspectRatio,
             onSubtitles = onSubtitles,
             hitTestSubtitle = { x, y -> viewModel.hitTestSubtitle(x, y) },
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.weight(1f),
+            showCropGuides = selectedTool == EditorTool.Crop && !state.isTrimMode,
         )
 
         PlaybackRow(
@@ -132,7 +133,8 @@ fun EditorScreen(
             onIntent = onIntent,
         )
 
-        if (!state.isTrimMode) {
+        // Like the design, the multi-track timeline gives way to the open tool's panel.
+        if (!state.isTrimMode && selectedTool == null) {
             ThumbnailTimeline(state, videoUri, colors, onIntent, showTransport = false)
         }
 
@@ -160,6 +162,8 @@ fun EditorScreen(
                             currentWidth = ratio.first,
                             currentHeight = ratio.second,
                             colors = colors,
+                            title = projectTitle,
+                            onApply = { selectedTool = null },
                             onRatio = { w, h ->
                                 videoEngine.setOutputAspectRatio(w, h)
                                 ratio = w to h
