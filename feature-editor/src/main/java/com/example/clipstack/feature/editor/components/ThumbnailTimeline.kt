@@ -41,7 +41,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.StrokeCap
@@ -67,7 +78,7 @@ import kotlin.math.roundToInt
 
 private val ThumbWidth = 44.dp
 private val StripHeight = 56.dp
-private val TrackHeight = 26.dp
+private val TrackHeight = 32.dp
 private val PlayheadWidth = 3.dp
 
 /** Upper bound on generated frames so long videos don't spawn thousands of decodes. */
@@ -130,6 +141,49 @@ fun ThumbnailTimeline(
             if (info.isEmpty()) IntRange.EMPTY else info.first().index..info.last().index
         }
     }
+
+    val stripHeightPx = with(density) { StripHeight.roundToPx() }
+    val mainFrames = rememberFilmstripFrames(
+        videoUri = videoUri,
+        thumbCount = thumbCount,
+        msPerThumb = msPerThumb,
+        durationMs = durationMs,
+        tileWidthPx = thumbWidthPx,
+        tileHeightPx = stripHeightPx,
+        visibleRange = visibleRange,
+    )
+
+    // The gameplay clip is sampled on the same time grid as the main strip, so a tile
+    // is the same width on both lanes and a loop simply restarts the sequence.
+    val gameplayUri = remember(state.gameplayUri) { state.gameplayUri?.let(Uri::parse) }
+    val gameplayThumbCount = if (state.gameplayDurationMs > 0) {
+        (((state.gameplayDurationMs + msPerThumb - 1) / msPerThumb).toInt()).coerceIn(1, thumbCount)
+    } else {
+        0
+    }
+    val gameplayVisibleRange: () -> IntRange = remember(visibleRange, gameplayThumbCount) {
+        {
+            val range = visibleRange()
+            if (range.isEmpty() || gameplayThumbCount == 0) {
+                IntRange.EMPTY
+            } else if (range.last - range.first + 1 >= gameplayThumbCount) {
+                0 until gameplayThumbCount
+            } else {
+                val first = range.first % gameplayThumbCount
+                val last = range.last % gameplayThumbCount
+                if (first <= last) first..last else 0 until gameplayThumbCount
+            }
+        }
+    }
+    val gameplayFrames = rememberFilmstripFrames(
+        videoUri = gameplayUri,
+        thumbCount = gameplayThumbCount,
+        msPerThumb = msPerThumb,
+        durationMs = state.gameplayDurationMs,
+        tileWidthPx = thumbWidthPx,
+        tileHeightPx = with(density) { TrackHeight.roundToPx() },
+        visibleRange = gameplayVisibleRange,
+    )
 
     var userScrubbing by remember { mutableStateOf(false) }
 
@@ -257,13 +311,9 @@ fun ThumbnailTimeline(
 
             FilmStrip(
                 lazyState = lazyState,
-                videoUri = videoUri,
+                frames = mainFrames,
                 thumbCount = thumbCount,
                 thumbWidthDp = thumbWidthDp,
-                thumbWidthPx = thumbWidthPx,
-                msPerThumb = msPerThumb,
-                durationMs = durationMs,
-                visibleRange = visibleRange,
                 contentPadding = halfViewportDp,
                 centerPx = centerPx,
                 trimStartMs = state.trimStartMs,
@@ -286,6 +336,10 @@ fun ThumbnailTimeline(
                 state = state,
                 centerPx = centerPx,
                 xForMs = xForMs,
+                msPerThumb = msPerThumb,
+                thumbWidthPx = thumbWidthPx.toFloat(),
+                mainFrames = mainFrames,
+                gameplayFrames = gameplayFrames,
             )
         }
     }
@@ -294,31 +348,15 @@ fun ThumbnailTimeline(
 @Composable
 private fun FilmStrip(
     lazyState: androidx.compose.foundation.lazy.LazyListState,
-    videoUri: Uri?,
+    frames: FilmstripFrames,
     thumbCount: Int,
     thumbWidthDp: Dp,
-    thumbWidthPx: Int,
-    msPerThumb: Long,
-    durationMs: Long,
-    visibleRange: () -> IntRange,
     contentPadding: Dp,
     centerPx: Float,
     trimStartMs: Long,
     trimEndMs: Long,
     xForMs: (Long) -> Float,
 ) {
-    val stripHeightPx = with(LocalDensity.current) { StripHeight.roundToPx() }
-
-    val frames = rememberFilmstripFrames(
-        videoUri = videoUri,
-        thumbCount = thumbCount,
-        msPerThumb = msPerThumb,
-        durationMs = durationMs,
-        tileWidthPx = thumbWidthPx,
-        tileHeightPx = stripHeightPx,
-        visibleRange = visibleRange,
-    )
-
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -443,55 +481,202 @@ private fun TransportRow(
     }
 }
 
+private class TrackLane(
+    val color: Color,
+    val startMs: Long,
+    val endMs: Long,
+    val label: String,
+    /** Clip length when the clip repeats to fill the lane; 0 draws a plain bar. */
+    val loopMs: Long = 0L,
+    val frames: FilmstripFrames? = null,
+    /** Tiles of the frames cover the clip from its own start; main frames map to timeline time. */
+    val framesFollowTimeline: Boolean = false,
+)
+
 @Composable
 private fun TrackBars(
     state: EditorUiState,
     centerPx: Float,
     xForMs: (Long) -> Float,
+    msPerThumb: Long,
+    thumbWidthPx: Float,
+    mainFrames: FilmstripFrames,
+    gameplayFrames: FilmstripFrames,
 ) {
-    val bars = buildList {
-        add(Violet to (state.trimStartMs to state.trimEndMs))
+    val textMeasurer = rememberTextMeasurer()
+    val total = state.durationMs.coerceAtLeast(1L)
+
+    val lanes = buildList {
+        add(
+            TrackLane(
+                color = Violet,
+                startMs = state.trimStartMs,
+                endMs = state.trimEndMs,
+                label = "Main  ${formatTime(state.trimDurationMs)}",
+                frames = mainFrames,
+                framesFollowTimeline = true,
+            ),
+        )
         if (state.hasGameplay) {
+            val start = (state.gameStart * total).toLong()
+            val end = (state.gameEnd * total).toLong()
+            val clipMs = state.gameplayDurationMs
+            val loops = clipMs in 1 until (end - start)
             add(
-                Green to (
-                    (state.gameStart * state.durationMs).toLong() to
-                        (state.gameEnd * state.durationMs).toLong()
-                    )
+                TrackLane(
+                    color = Green,
+                    startMs = start,
+                    endMs = end,
+                    label = if (clipMs > 0) {
+                        "Gameplay  ${formatTime(clipMs)}" + if (loops) " ↻" else ""
+                    } else {
+                        "Gameplay"
+                    },
+                    loopMs = if (clipMs > 0) clipMs else 0L,
+                    frames = gameplayFrames,
+                ),
             )
         }
         if (state.hasSubs) {
             add(
-                Amber to (
-                    (state.subStart * state.durationMs).toLong() to
-                        (state.subEnd * state.durationMs).toLong()
-                    )
+                TrackLane(
+                    color = Amber,
+                    startMs = (state.subStart * total).toLong(),
+                    endMs = (state.subEnd * total).toLong(),
+                    label = "Subtitles",
+                ),
             )
         }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        bars.forEach { (color, range) ->
-            val (startMs, endMs) = range
-            Box(
+        lanes.forEach { lane ->
+            Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(TrackHeight),
             ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val left = xForMs(startMs)
-                    val right = xForMs(endMs)
-                    val width = (right - left).coerceAtLeast(2f)
-                    drawRoundRect(
-                        color = color,
-                        topLeft = Offset(left, 0f),
-                        size = Size(width, size.height),
-                        cornerRadius = CornerRadius(6.dp.toPx()),
-                    )
-                    drawPlayhead(centerPx, size.height)
-                }
+                drawLane(lane, total, textMeasurer, xForMs, msPerThumb, thumbWidthPx)
+                drawPlayhead(centerPx, size.height)
             }
         }
     }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLane(
+    lane: TrackLane,
+    totalMs: Long,
+    textMeasurer: TextMeasurer,
+    xForMs: (Long) -> Float,
+    msPerThumb: Long,
+    thumbWidthPx: Float,
+) {
+    val radius = CornerRadius(6.dp.toPx())
+
+    // The whole video's length, so it is obvious how much of it the clip covers.
+    val laneLeft = xForMs(0L)
+    val laneRight = xForMs(totalMs)
+    drawRoundRect(
+        color = lane.color.copy(alpha = 0.14f),
+        topLeft = Offset(laneLeft, 0f),
+        size = Size((laneRight - laneLeft).coerceAtLeast(0f), size.height),
+        cornerRadius = radius,
+    )
+
+    val left = xForMs(lane.startMs)
+    val right = xForMs(lane.endMs).coerceAtLeast(left + 2f)
+    val barSize = Size(right - left, size.height)
+    val barPath = Path().apply {
+        addRoundRect(RoundRect(left, 0f, right, size.height, radius))
+    }
+
+    clipPath(barPath) {
+        drawRect(color = lane.color.copy(alpha = 0.55f), topLeft = Offset(left, 0f), size = barSize)
+
+        val frames = lane.frames
+        if (frames != null) {
+            if (lane.framesFollowTimeline) {
+                var i = (lane.startMs / msPerThumb).toInt()
+                while (i * msPerThumb < lane.endMs && i < frames.size) {
+                    val x = xForMs(i * msPerThumb)
+                    if (x + thumbWidthPx >= 0f && x <= size.width) {
+                        drawFrameTile(frames[i], x, thumbWidthPx)
+                    }
+                    i++
+                }
+            } else if (lane.loopMs > 0 && frames.size > 0) {
+                var loopStart = 0L
+                while (loopStart < lane.endMs) {
+                    val loopEnd = loopStart + lane.loopMs
+                    if (xForMs(loopEnd) >= 0f && xForMs(loopStart) <= size.width) {
+                        var j = 0
+                        while (j < frames.size && loopStart + j * msPerThumb < loopEnd) {
+                            val x = xForMs(loopStart + j * msPerThumb)
+                            if (x + thumbWidthPx >= 0f && x <= size.width) {
+                                drawFrameTile(frames[j], x, thumbWidthPx)
+                            }
+                            j++
+                        }
+                    }
+                    loopStart = loopEnd
+                }
+            }
+            // Keep the clip's colour readable over the frames.
+            drawRect(color = lane.color.copy(alpha = 0.25f), topLeft = Offset(left, 0f), size = barSize)
+        }
+
+        if (lane.loopMs > 0) {
+            var seam = lane.loopMs
+            while (seam < lane.endMs) {
+                if (seam > lane.startMs) {
+                    val x = xForMs(seam)
+                    drawLine(Color.White.copy(alpha = 0.85f), Offset(x, 0f), Offset(x, size.height), 1.5.dp.toPx())
+                }
+                seam += lane.loopMs
+            }
+        }
+    }
+
+    drawPath(barPath, color = lane.color, style = Stroke(width = 1.5.dp.toPx()))
+
+    // The label stays on screen while its clip is partly scrolled out of view.
+    val label = textMeasurer.measure(
+        text = lane.label,
+        style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+        maxLines = 1,
+    )
+    val pad = 6.dp.toPx()
+    val pillW = label.size.width + pad * 2
+    val pillH = label.size.height + 2.dp.toPx()
+    val pillX = left.coerceAtLeast(0f).coerceAtMost((right - pillW).coerceAtLeast(left)) + 4.dp.toPx()
+    if (right - left > pillW + 8.dp.toPx() && pillX + pillW <= size.width) {
+        val pillY = (size.height - pillH) / 2
+        drawRoundRect(
+            color = Color.Black.copy(alpha = 0.55f),
+            topLeft = Offset(pillX, pillY),
+            size = Size(pillW, pillH),
+            cornerRadius = CornerRadius(pillH / 2),
+        )
+        drawText(label, topLeft = Offset(pillX + pad, pillY + 1.dp.toPx()))
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawFrameTile(
+    frame: ImageBitmap?,
+    x: Float,
+    tileWidthPx: Float,
+) {
+    if (frame == null) return
+    // Centre-crop the frame to the lane's aspect.
+    val srcH = (frame.width * size.height / tileWidthPx).toInt().coerceIn(1, frame.height)
+    drawImage(
+        image = frame,
+        srcOffset = IntOffset(0, (frame.height - srcH) / 2),
+        srcSize = IntSize(frame.width, srcH),
+        dstOffset = IntOffset(x.roundToInt(), 0),
+        dstSize = IntSize(tileWidthPx.roundToInt() + 1, size.height.roundToInt()),
+        filterQuality = FilterQuality.Low,
+    )
 }
 
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPlayhead(

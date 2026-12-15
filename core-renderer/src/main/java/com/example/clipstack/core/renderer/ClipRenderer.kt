@@ -37,6 +37,8 @@ class ClipRenderer(
     private val surfaceLatch = VideoSurfaceLatch()
     private var textureId: Int = 0
     private val stMatrix = FloatArray(16).apply { android.opengl.Matrix.setIdentityM(this, 0) }
+    private val croppedStMatrix = FloatArray(16)
+    private val cropMatrix = FloatArray(16)
     private var videoColorInfo: VideoColorInfo = VideoColorInfo(null, null, null)
 
     var videoWidth = 0
@@ -139,7 +141,16 @@ class ClipRenderer(
         }
     }
 
-    internal fun render(modelMatrix: FloatArray, intent: RenderIntent) {
+    /**
+     * [texScaleX]/[texScaleY] is the visible share of the frame on each axis. Below 1 the
+     * frame is centre-cropped, which lets a region be filled without distorting the video.
+     */
+    internal fun render(
+        modelMatrix: FloatArray,
+        intent: RenderIntent,
+        texScaleX: Float = 1f,
+        texScaleY: Float = 1f,
+    ) {
         val playerRef = player ?: return
         lastPositionMs = playerRef.currentPosition
         lastDurationMs = playerRef.duration
@@ -175,7 +186,17 @@ class ClipRenderer(
             )
         }
 
-        oesRenderer.draw(textureId, stMatrix, modelMatrix, videoColorInfo)
+        val drawStMatrix = if (texScaleX < 1f || texScaleY < 1f) {
+            android.opengl.Matrix.setIdentityM(cropMatrix, 0)
+            android.opengl.Matrix.translateM(cropMatrix, 0, 0.5f, 0.5f, 0f)
+            android.opengl.Matrix.scaleM(cropMatrix, 0, texScaleX, texScaleY, 1f)
+            android.opengl.Matrix.translateM(cropMatrix, 0, -0.5f, -0.5f, 0f)
+            android.opengl.Matrix.multiplyMM(croppedStMatrix, 0, stMatrix, 0, cropMatrix, 0)
+            croppedStMatrix
+        } else {
+            stMatrix
+        }
+        oesRenderer.draw(textureId, drawStMatrix, modelMatrix, videoColorInfo)
     }
 
     suspend fun seekTo(positionUs: Long) {

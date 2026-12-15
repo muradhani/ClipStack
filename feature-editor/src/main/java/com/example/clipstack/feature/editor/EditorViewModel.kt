@@ -102,6 +102,8 @@ class EditorViewModel(
                             },
                             isPlaying = playback.isPlaying,
                             hasGameplay = playback.hasGameplay,
+                            gameplayUri = playback.gameplayUri,
+                            gameplayDurationMs = playback.gameplayDurationMs,
                             hasSubs = playback.hasSubtitles,
                             aspectRatio = playback.aspectRatio,
                             mainStart = playback.mainTrimStart,

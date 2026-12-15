@@ -73,8 +73,14 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
     @Volatile private var gameplayRange = 0f to 1f
     @Volatile private var subtitleRange = 0f to 1f
 
+    /** True once the aspect ratio was set explicitly, so loading a video no longer overrides it. */
+    @Volatile private var aspectRatioChosen = false
+    @Volatile private var gameplayDurationMs = 0L
+
     private val mainMatrix = FloatArray(16)
     private val gameplayMatrix = FloatArray(16)
+    private var mainTexScale = floatArrayOf(1f, 1f)
+    private var gameplayTexScale = floatArrayOf(1f, 1f)
     private val hiddenMatrix = FloatArray(16).also {
         android.opengl.Matrix.setIdentityM(it, 0)
         android.opengl.Matrix.scaleM(it, 0, 0f, 0f, 0f)
@@ -153,8 +159,25 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
 
     private fun resolveMainDuration(uri: Uri) {
         val extractor = com.example.clipstack.core.media.VideoExtractor(context, uri)
+        var displayAspect = 0f
         val durMs = try {
-            extractor.videoFormat
+            val format = extractor.videoFormat
+            if (format != null &&
+                format.containsKey(android.media.MediaFormat.KEY_WIDTH) &&
+                format.containsKey(android.media.MediaFormat.KEY_HEIGHT)
+            ) {
+                val w = format.getInteger(android.media.MediaFormat.KEY_WIDTH)
+                val h = format.getInteger(android.media.MediaFormat.KEY_HEIGHT)
+                val rotation = if (format.containsKey(android.media.MediaFormat.KEY_ROTATION)) {
+                    format.getInteger(android.media.MediaFormat.KEY_ROTATION)
+                } else {
+                    0
+                }
+                if (w > 0 && h > 0) {
+                    displayAspect = if (rotation == 90 || rotation == 270) h.toFloat() / w else w.toFloat() / h
+                }
+            }
+            format
                 ?.takeIf { it.containsKey(android.media.MediaFormat.KEY_DURATION) }
                 ?.getLong(android.media.MediaFormat.KEY_DURATION)
                 ?.div(1000L)
@@ -168,6 +191,13 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
             timeline = timeline.copy(mainVideo = main.copy(durationMs = durMs, endTimeMs = durMs))
         }
         playbackManager.setDuration(getDurationMs())
+        // The canvas follows the first video unless the user (or a restored project)
+        // already picked an aspect ratio; otherwise a landscape clip would be shrunk
+        // into a 9:16 frame.
+        if (displayAspect > 0f && !aspectRatioChosen) {
+            val (w, h) = nearestAspectPreset(displayAspect)
+            applyAspectRatio(w, h)
+        }
         publishPlaybackState()
     }
 
@@ -184,11 +214,13 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         gameplayRange = 0f to 1f
         subtitleRange = 0f to 1f
         aspectRatio = 9f to 16f
+        aspectRatioChosen = false
         matricesDirty = true
         lastViewportWidth = -1
         lastViewportHeight = -1
         
         synchronized(this) { timeline = Timeline() }
+        gameplayDurationMs = 0L
         runOnGLThreadAsync {
             mainRenderer?.release()
             gameplayRenderer?.release()
@@ -205,7 +237,24 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         updateTimeline(requiresRendererPreparation = true, requiresAudioSync = false) {
             it.copy(gameplayVideo = VideoClip("gameplay_video_${uri.hashCode()}", uri, 0, 0, 0))
         }
+        gameplayDurationMs = 0L
         publishPlaybackState()
+        compositionScope.launch {
+            val extractor = com.example.clipstack.core.media.VideoExtractor(context, uri)
+            val durMs = try {
+                extractor.videoFormat
+                    ?.takeIf { it.containsKey(android.media.MediaFormat.KEY_DURATION) }
+                    ?.getLong(android.media.MediaFormat.KEY_DURATION)
+                    ?.div(1000L)
+                    ?: 0L
+            } finally {
+                extractor.release()
+            }
+            if (timeline.gameplayVideo?.uri == uri) {
+                gameplayDurationMs = durMs
+                publishPlaybackState()
+            }
+        }
     }
 
     override fun setLayout(layout: LayoutType) {
@@ -587,11 +636,13 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
             }
         }
 
-        mainRenderer?.render(mainMatrix, intent)
+        mainRenderer?.render(mainMatrix, intent, mainTexScale[0], mainTexScale[1])
         // Still rendered when out of range (keeps the decoder in sync) but collapsed.
         gameplayRenderer?.render(
             if (isWithin(gameplayRange, currentMs)) gameplayMatrix else hiddenMatrix,
             intent,
+            gameplayTexScale[0],
+            gameplayTexScale[1],
         )
 
         GLES30.glEnable(GLES30.GL_BLEND)
@@ -647,6 +698,8 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         )
         System.arraycopy(matrices.mainMatrix, 0, mainMatrix, 0, mainMatrix.size)
         System.arraycopy(matrices.gameplayMatrix, 0, gameplayMatrix, 0, gameplayMatrix.size)
+        mainTexScale = matrices.mainTexScale
+        gameplayTexScale = matrices.gameplayTexScale
         if (timeline.layout == LayoutType.FULL_SCREEN) {
             // The exporter leaves gameplay out of FULL_SCREEN. The renderer is still
             // drawn (to stay in sync) but collapsed, so it can't cover the main video.
@@ -690,6 +743,11 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
     // ─── Aspect Ratio ────────────────────────────────────────────
 
     override fun setOutputAspectRatio(width: Float, height: Float) {
+        aspectRatioChosen = true
+        applyAspectRatio(width, height)
+    }
+
+    private fun applyAspectRatio(width: Float, height: Float) {
         super.setOutputAspectRatio(width, height)
         matricesDirty = true
         // Recalculate matrices on next frame and force a re-render
@@ -753,6 +811,8 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
             currentTimeMs = getCurrentPositionMs(),
             durationMs = getDurationMs(),
             hasGameplay = hasGameplayVideo(),
+            gameplayUri = timeline.gameplayVideo?.uri?.toString(),
+            gameplayDurationMs = gameplayDurationMs,
             hasSubtitles = hasSubtitles(),
             aspectRatio = if (aspectH != 0f) aspectW / aspectH else 9f / 16f,
             mainTrimStart = trim.first,

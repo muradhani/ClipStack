@@ -49,16 +49,18 @@ class ExportLayoutInstrumentedTest {
     }
 
     @Test
-    fun topBottomPlacesMainAboveGameplayAndLetterboxesEach() {
+    fun topBottomFillsEachHalfWithoutBlackBars() {
         val out = export(LayoutType.TOP_BOTTOM, 360, 640)
         val frame = frameAt(out, 1_000_000)
         assertEquals(360, frame.width)
         assertEquals(640, frame.height)
         assertRed(frame.getPixel(180, 160))
         assertBlue(frame.getPixel(180, 480))
-        // The 16:9 clips only fill a band of their half; the rest stays black.
-        assertBlack(frame.getPixel(180, 20))
-        assertBlack(frame.getPixel(180, 620))
+        // The 16:9 clips are centre-cropped to fill their half, so no black bars remain.
+        assertRed(frame.getPixel(180, 20))
+        assertRed(frame.getPixel(10, 310))
+        assertBlue(frame.getPixel(180, 620))
+        assertBlue(frame.getPixel(350, 330))
     }
 
     @Test

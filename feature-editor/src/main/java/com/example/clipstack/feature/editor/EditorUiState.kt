@@ -24,6 +24,8 @@ data class EditorUiState(
     val subEnd: Float = 1f,
     // Track existence
     val hasGameplay: Boolean = false,
+    val gameplayUri: String? = null,
+    val gameplayDurationMs: Long = 0L,
     val hasSubs: Boolean = false,
     // Undo / redo
     val canUndo: Boolean = false,

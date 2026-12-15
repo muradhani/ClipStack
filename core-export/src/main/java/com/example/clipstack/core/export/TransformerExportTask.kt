@@ -107,9 +107,22 @@ class TransformerExportTask(
         // in every layout), so decoding a second video would be wasted work.
         val gameplayEnabled = gpUri != null && timeline.layout != LayoutType.FULL_SCREEN
         val regions = layoutRegions(timeline.layout)
-        val mainFit = fitInto(mainInfo, regions.main, config.width, config.height)
+        // Split layouts fill each half edge to edge (cropping the overflow), exactly like
+        // the preview; the other layouts keep the whole frame and letterbox it.
+        val fillRegions = layoutFillsRegions(timeline.layout)
+        val regionFit = if (fillRegions) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_STRETCH_TO_FIT
+        val mainFit = if (fillRegions) {
+            regionSize(regions.main, config.width, config.height)
+        } else {
+            fitInto(mainInfo, regions.main, config.width, config.height)
+        }
         val gpFit = if (gameplayEnabled) {
-            fitInto(gpInfo, checkNotNull(regions.gameplay), config.width, config.height)
+            val region = checkNotNull(regions.gameplay)
+            if (fillRegions) {
+                regionSize(region, config.width, config.height)
+            } else {
+                fitInto(gpInfo, region, config.width, config.height)
+            }
         } else {
             null
         }
@@ -119,7 +132,7 @@ class TransformerExportTask(
         if (gameplayEnabled) {
             // Each stream is scaled to its aspect-fit size here; the compositor
             // then places it at its region's centre.
-            mainEffects.add(Presentation.createForWidthAndHeight(mainFit.width, mainFit.height, Presentation.LAYOUT_STRETCH_TO_FIT))
+            mainEffects.add(Presentation.createForWidthAndHeight(mainFit.width, mainFit.height, regionFit))
         }
 
         val mainItem = MediaItem.Builder()
@@ -169,7 +182,7 @@ class TransformerExportTask(
                             Presentation.createForWidthAndHeight(
                                 checkNotNull(gpFit).width,
                                 gpFit.height,
-                                Presentation.LAYOUT_STRETCH_TO_FIT
+                                regionFit
                             )
                         )
                     )
@@ -487,6 +500,17 @@ internal fun layoutRegions(layout: LayoutType): LayoutRegions = when (layout) {
     )
 }
 
+/** Layouts whose videos fill their half of the canvas; mirrors the editor preview. */
+internal fun layoutFillsRegions(layout: LayoutType): Boolean =
+    layout == LayoutType.TOP_BOTTOM || layout == LayoutType.LEFT_RIGHT
+
+/** Pixel size of [region] on a [canvasWidth] x [canvasHeight] frame, kept even for the encoder. */
+internal fun regionSize(region: LayoutRegion, canvasWidth: Int, canvasHeight: Int): Size =
+    Size(
+        (region.widthFrac * canvasWidth).toInt().coerceAtLeast(2),
+        (region.heightFrac * canvasHeight).toInt().coerceAtLeast(2)
+    )
+
 /**
  * Largest size with the video's aspect ratio that fits inside [region] of a
  * [canvasWidth] x [canvasHeight] frame. Unknown dimensions fill the region.
@@ -497,9 +521,10 @@ internal fun fitInto(
     canvasWidth: Int,
     canvasHeight: Int
 ): Size {
-    val regionW = (region.widthFrac * canvasWidth).toInt().coerceAtLeast(2)
-    val regionH = (region.heightFrac * canvasHeight).toInt().coerceAtLeast(2)
-    if (video == null || video.width <= 0 || video.height <= 0) return Size(regionW, regionH)
+    val regionSize = regionSize(region, canvasWidth, canvasHeight)
+    val regionW = regionSize.width
+    val regionH = regionSize.height
+    if (video == null || video.width <= 0 || video.height <= 0) return regionSize
     val scale = minOf(regionW.toFloat() / video.width, regionH.toFloat() / video.height)
     return Size(
         (video.width * scale).toInt().coerceIn(2, regionW),
