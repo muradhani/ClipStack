@@ -1,5 +1,6 @@
 package com.example.clipstack.feature.editor.components
 
+import com.example.clipstack.common.ui.theme.MonoFont
 import android.net.Uri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -58,7 +59,6 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -296,14 +296,14 @@ fun ThumbnailTimeline(
                     color = colors.tx,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = MonoFont,
                 )
                 Text(
                     text = formatTime(state.durationMs),
                     color = colors.tx,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = MonoFont,
                 )
             }
 

@@ -1,5 +1,6 @@
 package com.example.clipstack.feature.editor.components
 
+import com.example.clipstack.common.ui.theme.MonoFont
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -32,7 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,7 +60,7 @@ fun PlaybackControls(
                 text = formatTime(state.posInTrimMs),
                 color = colors.mu,
                 fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = MonoFont,
                 fontWeight = FontWeight.Medium,
             )
             Spacer(Modifier.width(8.dp))
@@ -137,7 +137,7 @@ fun PlaybackControls(
                 text = formatTime(state.trimDurationMs),
                 color = colors.mu,
                 fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = MonoFont,
                 fontWeight = FontWeight.Medium,
             )
         }

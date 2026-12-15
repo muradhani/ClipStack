@@ -27,7 +27,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -404,7 +403,7 @@ private fun VideoThumbnailCard(
             Text(
                 text = formatDuration(video.durationMs),
                 color = Color(0xFFEEEEEE),
-                fontFamily = FontFamily.Monospace,
+                fontFamily = MonoFont,
                 fontSize = 9.sp
             )
         }

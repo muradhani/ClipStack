@@ -1,5 +1,6 @@
 package com.example.clipstack.feature.editor
 
+import com.example.clipstack.common.ui.theme.MonoFont
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -54,7 +55,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -206,7 +206,7 @@ fun TranscriptionScreen(
                         "${(progress * 100).toInt()}%",
                         color = Violet,
                         fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = MonoFont,
                     )
                 }
 
@@ -296,7 +296,7 @@ fun TranscriptionScreen(
                                     "${formatTime(segment.startMs)} → ${formatTime(segment.endMs)}",
                                     color = Cyan,
                                     fontSize = 10.sp,
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = MonoFont,
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Icon(

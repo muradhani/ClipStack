@@ -101,7 +101,7 @@ fun EditorTopBar(
                 onClick = onExport,
             ) {
                 Text(
-                    text = "Save",
+                    text = "Export",
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     color = Color.White,
                     fontWeight = FontWeight.SemiBold,

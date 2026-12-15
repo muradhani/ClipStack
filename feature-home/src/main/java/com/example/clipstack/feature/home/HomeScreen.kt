@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -56,6 +57,7 @@ fun HomeScreen(
     onNewProject: () -> Unit,
     onTemplateSelected: (LayoutType) -> Unit = { onNewProject() },
     onOpenSettings: () -> Unit,
+    onToggleTheme: () -> Unit = {},
     recentProjects: List<RecentProjectItem> = emptyList(),
     onOpenProject: (String) -> Unit = {},
     onGameplayClipSelected: (GameplayClip) -> Unit = {},
@@ -98,6 +100,21 @@ fun HomeScreen(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(colors.s2)
+                        .clickable(onClick = onToggleTheme),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        if (colors.isDark) Icons.Outlined.WbSunny else Icons.Outlined.DarkMode,
+                        contentDescription = if (colors.isDark) "Switch to light theme" else "Switch to dark theme",
+                        tint = if (colors.isDark) Amber else colors.mu,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .size(36.dp)

@@ -162,6 +162,10 @@ class MainActivity : ComponentActivity() {
                             onNewProject = { startNewProject(null) },
                             onTemplateSelected = { layout -> startNewProject(layout) },
                             onOpenSettings = { navController.navigate("settings") },
+                            onToggleTheme = {
+                                isDark = !isDark
+                                lifecycleScope.launch(Dispatchers.IO) { settingsRepository.setDarkTheme(isDark) }
+                            },
                             recentProjects = recentProjects.map { p ->
                                 com.example.clipstack.feature.home.RecentProjectItem(
                                     id = p.id,
@@ -287,6 +291,9 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     composable("editor") {
+                        // Bumped after a local change (layout, swap) so the names and layout re-read.
+                        var editorRevision by remember { mutableIntStateOf(0) }
+                        val timeline = remember(editorRevision) { videoEngine.getTimeline() }
                         EditorScreen(
                             videoEngine = videoEngine,
                             onBack = {
@@ -300,7 +307,26 @@ class MainActivity : ComponentActivity() {
                                 ExportController.reset()
                                 navController.navigate("export")
                             },
-                            onLayout = { navController.navigate("layout") },
+                            layout = timeline.layout,
+                            mainName = timeline.mainVideo?.uri?.lastPathSegment ?: videoFileName,
+                            gameplayName = timeline.gameplayVideo?.uri?.lastPathSegment,
+                            onSetLayout = { layout ->
+                                videoEngine.setLayout(layout)
+                                editorRevision++
+                            },
+                            onSwap = {
+                                videoEngine.swapVideos()
+                                videoEngine.getTimeline().mainVideo?.uri?.let { uri ->
+                                    currentVideoUri = uri
+                                    videoFileName = uri.lastPathSegment ?: videoFileName
+                                }
+                                editorRevision++
+                            },
+                            onPickMain = {
+                                isPickingGameplay = false
+                                pendingTemplateLayout = null
+                                navController.navigate("picker")
+                            },
                             onGameplay = {
                                 isPickingGameplay = true
                                 navController.navigate("picker")

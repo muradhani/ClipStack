@@ -239,21 +239,43 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         }
         gameplayDurationMs = 0L
         publishPlaybackState()
+        compositionScope.launch { resolveGameplayDuration(uri) }
+    }
+
+    private fun resolveGameplayDuration(uri: Uri) {
+        val extractor = com.example.clipstack.core.media.VideoExtractor(context, uri)
+        val durMs = try {
+            extractor.videoFormat
+                ?.takeIf { it.containsKey(android.media.MediaFormat.KEY_DURATION) }
+                ?.getLong(android.media.MediaFormat.KEY_DURATION)
+                ?.div(1000L)
+                ?: 0L
+        } finally {
+            extractor.release()
+        }
+        if (timeline.gameplayVideo?.uri == uri) {
+            gameplayDurationMs = durMs
+            publishPlaybackState()
+        }
+    }
+
+    override fun swapVideos() {
+        val main = timeline.mainVideo ?: return
+        val gameplay = timeline.gameplayVideo ?: return
+        playbackManager.reset()
+        mainVideoUri = gameplay.uri
+        gameplayRange = 0f to 1f
+        gameplayDurationMs = 0L
+        updateTimeline(requiresRendererPreparation = true, requiresAudioSync = false) {
+            it.copy(
+                mainVideo = VideoClip("main_video_${gameplay.uri.hashCode()}", gameplay.uri, 0L, 0, 0),
+                gameplayVideo = VideoClip("gameplay_video_${main.uri.hashCode()}", main.uri, 0, 0, 0),
+            )
+        }
+        publishPlaybackState()
         compositionScope.launch {
-            val extractor = com.example.clipstack.core.media.VideoExtractor(context, uri)
-            val durMs = try {
-                extractor.videoFormat
-                    ?.takeIf { it.containsKey(android.media.MediaFormat.KEY_DURATION) }
-                    ?.getLong(android.media.MediaFormat.KEY_DURATION)
-                    ?.div(1000L)
-                    ?: 0L
-            } finally {
-                extractor.release()
-            }
-            if (timeline.gameplayVideo?.uri == uri) {
-                gameplayDurationMs = durMs
-                publishPlaybackState()
-            }
+            resolveMainDuration(gameplay.uri)
+            resolveGameplayDuration(main.uri)
         }
     }
 

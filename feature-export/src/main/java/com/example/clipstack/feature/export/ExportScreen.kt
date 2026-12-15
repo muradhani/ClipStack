@@ -1,5 +1,6 @@
 package com.example.clipstack.feature.export
 
+import com.example.clipstack.common.ui.theme.MonoFont
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -58,7 +59,6 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -405,7 +405,7 @@ private fun QualityRow(
             text = preset.sizeLabel,
             color = if (selected) Violet else colors.mu,
             fontSize = 12.sp,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = MonoFont,
             fontWeight = FontWeight.Medium
         )
     }
@@ -444,7 +444,7 @@ private fun FileSizeCard(
                 text = duration,
                 color = Cyan,
                 fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = MonoFont,
                 fontWeight = FontWeight.SemiBold
             )
         }
@@ -517,7 +517,7 @@ private fun ExportingState(
                         text = "$percentage%",
                         color = Violet,
                         fontSize = 15.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = MonoFont,
                         fontWeight = FontWeight.Bold
                     )
                 }

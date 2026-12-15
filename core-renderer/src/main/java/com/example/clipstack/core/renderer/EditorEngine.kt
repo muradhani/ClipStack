@@ -8,6 +8,9 @@ import com.example.clipstack.domain.Timeline
 interface EditorEngine : VideoEngine {
     fun addGameplayVideo(uri: Uri)
     fun setLayout(layout: LayoutType)
+
+    /** Exchanges the main and gameplay clips; no-op without a gameplay clip. */
+    fun swapVideos()
     fun addSubtitle(subtitle: Subtitle)
     fun addSubtitle(
         text: String,

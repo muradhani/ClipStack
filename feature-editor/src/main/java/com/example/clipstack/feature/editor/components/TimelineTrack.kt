@@ -1,5 +1,6 @@
 package com.example.clipstack.feature.editor.components
 
+import com.example.clipstack.common.ui.theme.MonoFont
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -26,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,7 +65,7 @@ fun TimelineTrack(
                 modifier = Modifier.width(64.dp),
                 color = colors.mu,
                 fontSize = 8.sp,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = MonoFont,
                 fontWeight = FontWeight.Medium,
                 letterSpacing = 0.5.sp,
                 maxLines = 1,
@@ -131,7 +131,7 @@ fun TimelineTrack(
                             .padding(start = if (isEditable) 14.dp else 8.dp, end = 8.dp),
                         color = Color.White,
                         fontSize = 8.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = MonoFont,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -188,13 +188,13 @@ fun TimelineTrack(
                     text = formatTime((startFraction * durationMs).toLong()),
                     color = color.copy(alpha = 0.8f),
                     fontSize = 8.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = MonoFont,
                 )
                 Text(
                     text = formatTime((endFraction * durationMs).toLong()),
                     color = color.copy(alpha = 0.8f),
                     fontSize = 8.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = MonoFont,
                 )
             }
         }

@@ -1,5 +1,6 @@
 package com.example.clipstack.feature.editor.components
 
+import com.example.clipstack.common.ui.theme.MonoFont
 import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -30,7 +31,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,14 +67,14 @@ fun TrimEditorBar(
                 color = colors.tx,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace
+                fontFamily = MonoFont
             )
             Text(
                 text = formatTimePrecision((state.mainEnd * state.durationMs).toLong()),
                 color = colors.tx,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace
+                fontFamily = MonoFont
             )
         }
 
