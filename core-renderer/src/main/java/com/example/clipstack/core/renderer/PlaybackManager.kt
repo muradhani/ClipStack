@@ -1,6 +1,7 @@
 package com.example.clipstack.core.renderer
 
 import com.example.clipstack.domain.editor.PlaybackState
+import com.example.clipstack.domain.usecase.TrackDragUseCase
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -135,8 +136,7 @@ internal class PlaybackManager(
     }
 
     fun updateTrimDraft(start: Float, end: Float, anchorToStart: Boolean) {
-        val s = start.coerceIn(0f, 1f)
-        val e = end.coerceIn(0f, 1f).coerceAtLeast(s + 0.01f).coerceAtMost(1f)
+        val (s, e) = TrackDragUseCase.clampRange(start, end)
         trimDraft = s to e
         trimAnchorToStart = anchorToStart
         val anchorFrac = if (anchorToStart) s else e
@@ -161,8 +161,9 @@ internal class PlaybackManager(
     }
 
     fun setCommittedTrim(start: Float, end: Float) {
-        trimStart = start.coerceIn(0f, 1f)
-        trimEnd = end.coerceIn(0f, 1f).coerceAtLeast(trimStart + 0.01f)
+        val (s, e) = TrackDragUseCase.clampRange(start, end)
+        trimStart = s
+        trimEnd = e
     }
 
     fun getCommittedTrim(): Pair<Float, Float> = trimStart to trimEnd
@@ -170,7 +171,7 @@ internal class PlaybackManager(
     // ─── Frame Tick ────────────────────────────────────────────────
 
     fun onFrameTick(currentPosMs: Long) {
-        if (phase !is Phase.Playing) return
+        if (phase !is Phase.Playing || durationMs <= 0L) return
 
         val (windowStart, windowEnd) = activeTrimWindowMs()
 

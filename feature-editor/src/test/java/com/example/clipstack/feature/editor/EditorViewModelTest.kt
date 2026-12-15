@@ -426,6 +426,56 @@ class EditorViewModelTest {
     }
 
     @Test
+    fun `undoing a track drag keeps captions generated afterwards`() {
+        setStateWithDuration(10_000L)
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.GAME, 0.0f, 0.05f))
+        viewModel.onIntent(EditorIntent.TrackDragUpdate(TrackType.GAME, 0.3f))
+        viewModel.onIntent(EditorIntent.TrackDragEnd(TrackType.GAME))
+        val caption = com.example.clipstack.domain.Subtitle("a", "hi", 0, 1000)
+        controller.setSubtitles(listOf(caption))
+
+        viewModel.onIntent(EditorIntent.Undo)
+        assertEquals(listOf(caption), controller.getSubtitles())
+        viewModel.onIntent(EditorIntent.Redo)
+        assertEquals(listOf(caption), controller.getSubtitles())
+    }
+
+    @Test
+    fun `a track drag tap without movement leaves no undo step`() {
+        setStateWithDuration(10_000L)
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.GAME, 0.5f, 0.05f))
+        viewModel.onIntent(EditorIntent.TrackDragEnd(TrackType.GAME))
+        assertFalse(state.canUndo)
+    }
+
+    @Test
+    fun `cancelled trim leaves no undo step and applied trim does`() {
+        setStateWithDuration(10_000L)
+        viewModel.onIntent(EditorIntent.SetTrimMode(true))
+        viewModel.onIntent(EditorIntent.TrackDragStart(TrackType.MAIN, 0.0f, 0.05f))
+        viewModel.onIntent(EditorIntent.TrackDragUpdate(TrackType.MAIN, 0.2f))
+        viewModel.onIntent(EditorIntent.TrackDragEnd(TrackType.MAIN))
+        viewModel.onIntent(EditorIntent.SetTrimMode(false))
+        assertFalse(state.canUndo)
+
+        viewModel.onIntent(EditorIntent.SetTrimMode(true))
+        viewModel.onIntent(EditorIntent.UpdateTrimPreview(0.2f, 1f, true))
+        viewModel.onIntent(EditorIntent.ApplyTrim)
+        assertTrue(state.canUndo)
+        viewModel.onIntent(EditorIntent.Undo)
+        assertEquals(0f, state.mainStart, 0.001f)
+    }
+
+    @Test
+    fun `undo moves the preview to the restored trim start`() {
+        setStateWithDuration(10_000L)
+        dragStartHandle(TrackType.MAIN, 0.2f)
+        controller.calls.clear()
+        viewModel.onIntent(EditorIntent.Undo)
+        assertTrue(controller.calls.contains("seekTo(0, false)"))
+    }
+
+    @Test
     fun `undo with empty stack is no-op`() {
         val before = state
         viewModel.onIntent(EditorIntent.Undo)

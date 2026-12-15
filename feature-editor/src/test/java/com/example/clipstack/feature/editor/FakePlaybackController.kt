@@ -152,6 +152,12 @@ class FakePlaybackController : PlaybackController, PlaybackObserver, PlaybackDia
         calls += "updateSubtitleTransform($deltaX, $deltaY, $scaleFactor)"
     }
 
+    private var storedSubtitles: List<com.example.clipstack.domain.Subtitle> = emptyList()
+    override fun getSubtitles() = storedSubtitles
+    override fun setSubtitles(subtitles: List<com.example.clipstack.domain.Subtitle>) {
+        storedSubtitles = subtitles
+    }
+
     override fun hitTestSubtitle(x: Float, y: Float): Boolean = false
 
     override fun getActiveSubtitlePos(): Pair<Float, Float>? = null

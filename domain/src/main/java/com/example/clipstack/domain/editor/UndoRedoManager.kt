@@ -15,6 +15,10 @@ class UndoRedoManager<T> {
     val canUndo: Boolean get() = undoStack.isNotEmpty()
     val canRedo: Boolean get() = redoStack.isNotEmpty()
 
+    fun peekUndo(): T? = undoStack.lastOrNull()
+
+    fun peekRedo(): T? = redoStack.lastOrNull()
+
     /** Push the current state before applying a change. */
     fun save(snapshot: T) {
         undoStack.add(snapshot)

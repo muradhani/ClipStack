@@ -12,6 +12,13 @@ class TrackDragUseCase {
     companion object {
         /** Minimum gap between start and end handles (fraction). */
         const val MIN_GAP = 0.03f
+
+        /** Clamps a range into 0..1 keeping at least [MIN_GAP] between the handles. */
+        fun clampRange(start: Float, end: Float): Pair<Float, Float> {
+            val s = start.coerceIn(0f, 1f - MIN_GAP)
+            val e = end.coerceIn(s + MIN_GAP, 1f)
+            return s to e
+        }
     }
 
     /**

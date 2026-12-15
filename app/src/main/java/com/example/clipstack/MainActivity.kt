@@ -318,14 +318,17 @@ class MainActivity : ComponentActivity() {
                             videoUri = currentVideoUri,
                             onBack = { navController.popBackStack() },
                             onApplySubtitles = { segments ->
-                                videoEngine.clearSubtitles()
-                                segments.forEach { seg ->
-                                    videoEngine.addSubtitle(
-                                        text = seg.text,
-                                        startTimeMs = seg.startMs,
-                                        endTimeMs = seg.endMs
-                                    )
-                                }
+                                videoEngine.setSubtitles(
+                                    segments.map { seg ->
+                                        com.example.clipstack.domain.Subtitle(
+                                            id = java.util.UUID.randomUUID().toString(),
+                                            text = seg.text,
+                                            startTimeMs = seg.startMs,
+                                            endTimeMs = seg.endMs,
+                                            positionY = 0.75f,
+                                        )
+                                    }
+                                )
                                 navController.popBackStack()
                             }
                         )

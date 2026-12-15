@@ -84,29 +84,26 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
     private var lastViewportHeight = -1
 
     override fun addSubtitle(subtitle: Subtitle) {
-        updateTimeline(
-            newTimeline = timeline.copy(subtitles = timeline.subtitles + subtitle),
-            requiresRendererPreparation = false,
-            requiresAudioSync = false,
-        )
+        updateTimeline(requiresRendererPreparation = false, requiresAudioSync = false) {
+            it.copy(subtitles = it.subtitles + subtitle)
+        }
+        publishPlaybackState()
     }
 
     override fun getSubtitles(): List<Subtitle> = timeline.subtitles
 
     override fun setSubtitles(subtitles: List<Subtitle>) {
-        updateTimeline(
-            newTimeline = timeline.copy(subtitles = subtitles),
-            requiresRendererPreparation = false,
-            requiresAudioSync = false,
-        )
+        updateTimeline(requiresRendererPreparation = false, requiresAudioSync = false) {
+            it.copy(subtitles = subtitles)
+        }
+        publishPlaybackState()
     }
 
     override fun clearSubtitles() {
-        updateTimeline(
-            newTimeline = timeline.copy(subtitles = emptyList()),
-            requiresRendererPreparation = false,
-            requiresAudioSync = false,
-        )
+        updateTimeline(requiresRendererPreparation = false, requiresAudioSync = false) {
+            it.copy(subtitles = emptyList())
+        }
+        publishPlaybackState()
     }
 
     override fun addSubtitle(
@@ -140,8 +137,9 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         // The duration is filled in off the main thread: opening the file header
         // can block on slow or remote storage. Until then the renderer's own
         // duration (available once prepared) is what getDurationMs() reports.
-        val newTimeline = timeline.copy(mainVideo = VideoClip("main_video_${uri.hashCode()}", uri, 0L, 0, 0))
-        this.timeline = newTimeline
+        synchronized(this) {
+            timeline = timeline.copy(mainVideo = VideoClip("main_video_${uri.hashCode()}", uri, 0L, 0, 0))
+        }
         compositionScope.launch { resolveMainDuration(uri) }
 
         // Force preparation if gl is already ready
@@ -190,7 +188,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         lastViewportWidth = -1
         lastViewportHeight = -1
         
-        timeline = Timeline()
+        synchronized(this) { timeline = Timeline() }
         runOnGLThreadAsync {
             mainRenderer?.release()
             gameplayRenderer?.release()
@@ -204,35 +202,44 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
 
     override fun addGameplayVideo(uri: Uri) {
         if (timeline.gameplayVideo?.uri == uri) return
-        updateTimeline(
-            newTimeline = timeline.copy(gameplayVideo = VideoClip("gameplay_video_${uri.hashCode()}", uri, 0, 0, 0)),
-            requiresRendererPreparation = true,
-            requiresAudioSync = false,
-        )
+        updateTimeline(requiresRendererPreparation = true, requiresAudioSync = false) {
+            it.copy(gameplayVideo = VideoClip("gameplay_video_${uri.hashCode()}", uri, 0, 0, 0))
+        }
         publishPlaybackState()
     }
 
     override fun setLayout(layout: LayoutType) {
-        updateTimeline(
-            newTimeline = timeline.copy(layout = layout),
-            requiresRendererPreparation = false,
-            requiresAudioSync = false,
-        )
+        updateTimeline(requiresRendererPreparation = false, requiresAudioSync = false) {
+            it.copy(layout = layout)
+        }
         publishPlaybackState()
     }
 
     override fun updateSubtitleTransform(deltaX: Float, deltaY: Float, scaleFactor: Float) {
         synchronized(this) {
-            val newSubtitles = timeline.subtitles.map { sub ->
+            val subs = timeline.subtitles
+            // One shared factor, limited by the tightest bound, so the font and the
+            // box keep their proportions instead of clamping independently.
+            var lo = 0f
+            var hi = Float.MAX_VALUE
+            for (s in subs) {
+                lo = maxOf(lo, 12f / s.fontSize, 0.1f / s.widthFraction, 0.05f / s.heightFraction)
+                hi = minOf(hi, 250f / s.fontSize, 0.95f / s.widthFraction, 0.5f / s.heightFraction)
+            }
+            val factor = if (scaleFactor >= 1f) {
+                scaleFactor.coerceAtMost(hi.coerceAtLeast(1f))
+            } else {
+                scaleFactor.coerceAtLeast(lo.coerceAtMost(1f))
+            }
+            timeline = timeline.copy(subtitles = subs.map { sub ->
                 sub.copy(
                     positionX = (sub.positionX + deltaX).coerceIn(0f, 1f),
                     positionY = (sub.positionY + deltaY).coerceIn(0f, 1f),
-                    fontSize = (sub.fontSize * scaleFactor).coerceIn(12f, 250f),
-                    widthFraction = (sub.widthFraction * scaleFactor).coerceIn(0.1f, 0.95f),
-                    heightFraction = (sub.heightFraction * scaleFactor).coerceIn(0.05f, 0.5f)
+                    fontSize = sub.fontSize * factor,
+                    widthFraction = sub.widthFraction * factor,
+                    heightFraction = sub.heightFraction * factor,
                 )
-            }
-            this.timeline = timeline.copy(subtitles = newSubtitles)
+            })
         }
         
         // Immediate redraw - skip heavy prepareRenderers() during real-time drag
@@ -314,9 +321,9 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
     override fun play() {
         playbackManager.setDuration(getDurationMs())
         playbackManager.play()
-        mainHandler.post {
-            bgMusicPlayer?.play()
-        }
+        val startMs = playbackManager.getCurrentPositionMs()
+        mainHandler.post { startMusicAt(startMs) }
+        publishPlaybackState()
     }
 
     override fun playFrom(positionMs: Long) {
@@ -326,6 +333,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
             bgMusicPlayer?.seekTo(musicPositionFor(positionMs))
             bgMusicPlayer?.play()
         }
+        publishPlaybackState()
     }
 
     override fun pause() {
@@ -333,6 +341,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         mainHandler.post {
             bgMusicPlayer?.pause()
         }
+        publishPlaybackState()
     }
 
     override fun seekTo(positionMs: Long, videoOnly: Boolean) {
@@ -384,6 +393,7 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         mainHandler.post {
             bgMusicPlayer?.pause()
         }
+        publishPlaybackState()
     }
 
     override fun updateTrimPreview(start: Float, end: Float, anchorToStart: Boolean) {
@@ -445,6 +455,15 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         return if (musicDuration > 0) relative % musicDuration else relative
     }
 
+    // Resumes the music, re-aligning it only when it has drifted from the video
+    // (e.g. play restarted from the trim start). Must run on the main thread.
+    private fun startMusicAt(sourcePositionMs: Long) {
+        val player = bgMusicPlayer ?: return
+        val target = musicPositionFor(sourcePositionMs)
+        if (Math.abs(player.currentPosition - target) > 300L) player.seekTo(target)
+        player.play()
+    }
+
     private fun isWithin(range: Pair<Float, Float>, positionMs: Long): Boolean {
         val duration = getDurationMs()
         if (duration <= 0) return true
@@ -471,12 +490,12 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
 
     // ─── Timeline & Rendering ────────────────────────────────────
 
-    private fun updateTimeline(
-        newTimeline: Timeline,
+    private inline fun updateTimeline(
         requiresRendererPreparation: Boolean,
         requiresAudioSync: Boolean,
+        transform: (Timeline) -> Timeline,
     ) {
-        this.timeline = newTimeline
+        synchronized(this) { timeline = transform(timeline) }
         matricesDirty = true
         if (glReady) {
             runOnGLThread { 
@@ -688,10 +707,15 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
 
     override fun setBackgroundMusic(uri: Uri) {
         bgMusicUri = uri
+        val sourcePositionMs = getCurrentPositionMs()
         mainHandler.post {
             bgMusicPlayer?.release()
             bgMusicPlayer = ExoPlayer.Builder(context).build().apply {
-                setMediaItem(MediaItem.fromUri(uri))
+                val trimStartMs = (getMainTrimRange().first * getDurationMs()).toLong()
+                setMediaItem(
+                    MediaItem.fromUri(uri),
+                    (sourcePositionMs - trimStartMs).coerceAtLeast(0L),
+                )
                 repeatMode = Player.REPEAT_MODE_ALL
                 volume = bgMusicVolume
                 prepare()

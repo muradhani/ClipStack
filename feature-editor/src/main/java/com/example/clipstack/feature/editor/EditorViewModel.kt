@@ -33,6 +33,12 @@ class EditorViewModel(
 
     private var pendingSubtitleSnapshot: com.example.clipstack.domain.editor.TrimSnapshot? = null
 
+    /** Pre-drag state of a track; committed to the undo stack only once the drag changes something. */
+    /** Committed trim when trim mode was entered; the draft is edited relative to it. */
+    private var trimBaseline: Pair<Float, Float> = 0f to 1f
+
+    private var pendingTrackSnapshot: com.example.clipstack.domain.editor.TrimSnapshot? = null
+
     init {
         initializeState()
         observePlaybackState()
@@ -150,6 +156,7 @@ class EditorViewModel(
         } else {
             playbackController.play()
         }
+        reduce { copy(isPlaying = playbackController.isPlaying()) }
     }
 
     private fun handleSkipBack() {
@@ -209,13 +216,19 @@ class EditorViewModel(
         reduce { copy(isSeeking = false, isPlaying = playbackController.isPlaying()) }
     }
 
+    // Captions are part of a snapshot only when the entry being moved over is a caption
+    // edit, so undoing a trim or track drag never reverts captions generated since.
     private fun handleUndo() {
-        val snap = undoRedoManager.undo(currentSnapshot()) ?: return
+        if (_uiState.value.isTrimMode) return
+        val next = undoRedoManager.peekUndo() ?: return
+        val snap = undoRedoManager.undo(currentSnapshot(next.subtitles != null)) ?: return
         applySnapshot(snap)
     }
 
     private fun handleRedo() {
-        val snap = undoRedoManager.redo(currentSnapshot()) ?: return
+        if (_uiState.value.isTrimMode) return
+        val next = undoRedoManager.peekRedo() ?: return
+        val snap = undoRedoManager.redo(currentSnapshot(next.subtitles != null)) ?: return
         applySnapshot(snap)
     }
     
@@ -227,6 +240,7 @@ class EditorViewModel(
         snap.subtitles?.let { playbackController.setSubtitles(it) }
         val duration = playbackController.getDurationMs()
         val pos = (snap.mainStart * duration).toLong()
+        if (playbackController.isPlaying()) playbackController.playFrom(pos) else playbackController.seekTo(pos)
         reduce {
             copy(
                 mainStart = snap.mainStart, mainEnd = snap.mainEnd,
@@ -272,7 +286,8 @@ class EditorViewModel(
         val (start, end) = trackFractions(s, track)
         val mode = trackDrag.determineDragMode(touchFraction, start, end, thresholdFraction) ?: return
 
-        saveSnapshot()
+        // Trim-mode drags only edit a draft; Apply records the undo step.
+        pendingTrackSnapshot = if (track == TrackType.MAIN && s.isTrimMode) null else currentSnapshot(false)
         dragTouchOffset = touchFraction - start
         reduce { copy(isDragging = true, activeDragTrack = track, activeDragMode = mode) }
     }
@@ -283,6 +298,13 @@ class EditorViewModel(
         val (start, end) = trackFractions(s, track)
 
         val result = trackDrag.computeUpdate(mode, dragFraction, start, end, dragTouchOffset)
+        if (result.newStart != start || result.newEnd != end) {
+            pendingTrackSnapshot?.let {
+                undoRedoManager.save(it)
+                pendingTrackSnapshot = null
+                reduce { copy(canUndo = undoRedoManager.canUndo, canRedo = undoRedoManager.canRedo) }
+            }
+        }
         reduce { applyTrackFractions(track, result.newStart, result.newEnd) }
         if (track != TrackType.MAIN) {
             playbackController.setTrackRangeFraction(track, result.newStart, result.newEnd)
@@ -290,11 +312,12 @@ class EditorViewModel(
     }
 
     private fun handleTrackDragEnd(track: TrackType) {
+        pendingTrackSnapshot = null
         reduce { copy(isDragging = false, activeDragTrack = null, activeDragMode = null) }
     }
 
     private fun handleSubtitleTransformStart() {
-        pendingSubtitleSnapshot = currentSnapshot()
+        pendingSubtitleSnapshot = currentSnapshot(includeSubtitles = true)
         val pos = playbackController.getActiveSubtitlePos()
         val size = playbackController.getActiveSubtitleSize()
         reduce { 
@@ -331,6 +354,12 @@ class EditorViewModel(
 
     private fun handleApplyTrim() {
         val state = _uiState.value
+        val (committedStart, committedEnd) = trimBaseline
+        if (state.mainStart != committedStart || state.mainEnd != committedEnd) {
+            undoRedoManager.save(
+                currentSnapshot(false).copy(mainStart = committedStart, mainEnd = committedEnd),
+            )
+        }
         playbackController.setMainTrimFraction(state.mainStart, state.mainEnd)
         playbackController.applyTrimPreview()
         
@@ -338,6 +367,8 @@ class EditorViewModel(
         reduce {
             copy(
                 isTrimMode = false,
+                canUndo = undoRedoManager.canUndo,
+                canRedo = undoRedoManager.canRedo,
                 progress = if (state.durationMs > 0) pos.toFloat() / state.durationMs else 0f,
                 currentTimeMs = pos,
                 isDragging = false,
@@ -349,14 +380,15 @@ class EditorViewModel(
     }
 
     private fun handleUpdateTrimPreview(start: Float, end: Float, anchorToStart: Boolean) {
-        playbackController.updateTrimPreview(start, end, anchorToStart)
+        val (s, e) = TrackDragUseCase.clampRange(start, end)
+        playbackController.updateTrimPreview(s, e, anchorToStart)
         val duration = playbackController.getDurationMs()
-        val anchorFrac = if (anchorToStart) start else end
+        val anchorFrac = if (anchorToStart) s else e
         val pos = (anchorFrac * duration).toLong()
         reduce {
             copy(
-                mainStart = start,
-                mainEnd = end,
+                mainStart = s,
+                mainEnd = e,
                 currentTimeMs = pos,
                 progress = if (duration > 0) pos.toFloat() / duration else 0f,
             )
@@ -365,6 +397,7 @@ class EditorViewModel(
 
     private fun handleSetTrimMode(enabled: Boolean) {
         if (enabled) {
+            trimBaseline = _uiState.value.mainStart to _uiState.value.mainEnd
             playbackController.enterTrimMode()
             reduce { copy(isTrimMode = true) }
         } else {
@@ -407,13 +440,10 @@ class EditorViewModel(
         _uiState.update(transform)
     }
 
-    private fun currentSnapshot() =
-        _uiState.value.toTrimSnapshot().copy(subtitles = playbackController.getSubtitles())
-
-    private fun saveSnapshot() {
-        undoRedoManager.save(currentSnapshot())
-        reduce { copy(canUndo = undoRedoManager.canUndo, canRedo = undoRedoManager.canRedo) }
-    }
+    private fun currentSnapshot(includeSubtitles: Boolean = false) =
+        _uiState.value.toTrimSnapshot().let {
+            if (includeSubtitles) it.copy(subtitles = playbackController.getSubtitles()) else it
+        }
 
     // ── Lifecycle ────────────────────────────────────────────────────
 
