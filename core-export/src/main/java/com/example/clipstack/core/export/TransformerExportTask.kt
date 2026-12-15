@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import androidx.annotation.OptIn
 import androidx.media3.common.Effect
+import androidx.media3.common.util.Clock
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
@@ -16,8 +17,14 @@ import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.OverlaySettings
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.VideoCompositorSettings
+import androidx.media3.common.util.Size
 import androidx.media3.effect.ScaleAndRotateTransformation
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultAssetLoaderFactory
+import androidx.media3.transformer.DefaultDecoderFactory
+import androidx.media3.transformer.EncoderSelector
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -54,37 +61,67 @@ class TransformerExportTask(
         val gpUri = timeline.gameplayVideo?.uri
         val musicUri = config.musicUri
 
+        val encoderSettings = VideoEncoderSettings.Builder()
+            .setBitrate(config.bitRate)
+            .build()
         val encoderFactory = DefaultEncoderFactory.Builder(context)
-            .setRequestedVideoEncoderSettings(
-                VideoEncoderSettings.Builder()
-                    .setBitrate(config.bitRate)
-                    .build()
-            )
+            .setRequestedVideoEncoderSettings(encoderSettings)
+            .setVideoEncoderSelector(codecSelector(config.useHardwareAcceleration))
             .build()
 
-        val transformer = Transformer.Builder(context)
+        val transformerBuilder = Transformer.Builder(context)
             .setVideoMimeType(MimeTypes.VIDEO_H264)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .setEncoderFactory(encoderFactory)
-            .build()
+        if (!config.useHardwareAcceleration) {
+            transformerBuilder.setAssetLoaderFactory(
+                DefaultAssetLoaderFactory(
+                    context,
+                    DefaultDecoderFactory.Builder(context)
+                        .setMediaCodecSelector(softwareFirstDecoderSelector)
+                        .build(),
+                    Clock.DEFAULT
+                )
+            )
+        }
+        val transformer = transformerBuilder.build()
 
-        // 1. Calculate Trim
-        // Reading metadata opens the file, which must not happen on the main
+        // 1. Probe sources
+        // Reading metadata opens the files, which must not happen on the main
         // thread that Transformer requires the rest of this method to run on.
-        val totalDurationUs = withContext(Dispatchers.IO) { getVideoDurationUs(mainUri) }
+        val mainInfo = withContext(Dispatchers.IO) { probeVideo(mainUri) }
+        val gpInfo = if (gpUri != null) withContext(Dispatchers.IO) { probeVideo(gpUri) } else null
+        val totalDurationUs = mainInfo?.durationUs ?: 0L
         // A failed metadata read returns 0; clipping to 0..0 would export an
         // empty file, so fall back to the untrimmed video.
         val hasDuration = totalDurationUs > 0L
         val trimStartUs = if (hasDuration) (config.trimStartFrac * totalDurationUs).toLong() else 0L
         val trimEndUs = if (hasDuration) (config.trimEndFrac * totalDurationUs).toLong() else 0L
         val isTrimmed = hasDuration && trimEndUs > trimStartUs
+        val trimStartMs = trimStartUs / 1000L
+        val trimEndMs = if (isTrimmed) trimEndUs / 1000L else Long.MAX_VALUE
 
-        // 2. Build Main Sequence
+        // 2. Layout
+        // Gameplay is skipped entirely in FULL_SCREEN: it is neither visible
+        // (the preview hides it) nor audible (the preview hard-mutes gameplay
+        // in every layout), so decoding a second video would be wasted work.
+        val gameplayEnabled = gpUri != null && timeline.layout != LayoutType.FULL_SCREEN
+        val regions = layoutRegions(timeline.layout)
+        val mainFit = fitInto(mainInfo, regions.main, config.width, config.height)
+        val gpFit = if (gameplayEnabled) {
+            fitInto(gpInfo, checkNotNull(regions.gameplay), config.width, config.height)
+        } else {
+            null
+        }
+
+        // 3. Main Sequence
         val mainEffects = mutableListOf<Effect>()
-        
-        // Layout for Main
-        applyLayoutEffects(mainEffects, timeline.layout, isMain = true)
-        
+        if (gameplayEnabled) {
+            // Each stream is scaled to its aspect-fit size here; the compositor
+            // then places it at its region's centre.
+            mainEffects.add(Presentation.createForWidthAndHeight(mainFit.width, mainFit.height, Presentation.LAYOUT_STRETCH_TO_FIT))
+        }
+
         val mainItem = MediaItem.Builder()
             .setUri(mainUri)
             .apply {
@@ -98,7 +135,7 @@ class TransformerExportTask(
                 }
             }
             .build()
-            
+
         val mainEditedItem = EditedMediaItem.Builder(mainItem)
             .setRemoveAudio(config.mainVolume == 0f)
             .setEffects(
@@ -112,23 +149,14 @@ class TransformerExportTask(
                 )
             )
             .build()
-        
-        val sequences = mutableListOf<EditedMediaItemSequence>()
-        // The main video is the only non-looping sequence, which makes it the
-        // one that decides the export duration.
-        sequences.add(EditedMediaItemSequence.Builder(mainEditedItem).build())
 
-        // 3. Gameplay Sequence
-        // Skipped entirely in FULL_SCREEN: the gameplay track is neither visible
-        // (it sits behind the full-bleed main video) nor audible (the preview
-        // hard-mutes gameplay in every layout, and the export now matches), so
-        // including it would decode a whole second video for nothing.
-        if (gpUri != null && timeline.layout != LayoutType.FULL_SCREEN) {
-            val gpEffects = mutableListOf<Effect>()
-            applyLayoutEffects(gpEffects, timeline.layout, isMain = false)
+        // The main video is the only non-looping video sequence, which makes it
+        // the one that decides the export duration.
+        val mainSequence = EditedMediaItemSequence.Builder(mainEditedItem).build()
 
-            val gpItem = MediaItem.fromUri(gpUri)
-            val gpEditedItem = EditedMediaItem.Builder(gpItem)
+        // 4. Gameplay Sequence
+        val gameplaySequence = if (gameplayEnabled) {
+            val gpEditedItem = EditedMediaItem.Builder(MediaItem.fromUri(checkNotNull(gpUri)))
                 .setRemoveAudio(config.gameplayVolume == 0f)
                 .setEffects(
                     Effects(
@@ -137,20 +165,48 @@ class TransformerExportTask(
                         } else {
                             ImmutableList.of()
                         },
-                        ImmutableList.copyOf(gpEffects)
+                        ImmutableList.of<Effect>(
+                            Presentation.createForWidthAndHeight(
+                                checkNotNull(gpFit).width,
+                                gpFit.height,
+                                Presentation.LAYOUT_STRETCH_TO_FIT
+                            )
+                        )
                     )
                 )
                 .build()
             // Looping keeps a short gameplay clip covering the whole video, and
             // stops a long one from padding the export with dead frames.
-            sequences.add(
-                EditedMediaItemSequence.Builder(gpEditedItem)
-                    .setIsLooping(true)
-                    .build()
-            )
+            EditedMediaItemSequence.Builder(gpEditedItem)
+                .setIsLooping(true)
+                .build()
+        } else {
+            null
         }
 
-        // 4. Music Sequence
+        // The compositor draws the first sequence on top. Picture-in-picture
+        // needs the small gameplay window above the full-frame main video;
+        // every other layout has disjoint regions, so the order is free.
+        val sequences = mutableListOf<EditedMediaItemSequence>()
+        val gameplayIndex: Int
+        val mainIndex: Int
+        if (gameplaySequence != null && timeline.layout == LayoutType.PICTURE_IN_PICTURE) {
+            sequences.add(gameplaySequence)
+            sequences.add(mainSequence)
+            gameplayIndex = 0
+            mainIndex = 1
+        } else {
+            sequences.add(mainSequence)
+            mainIndex = 0
+            if (gameplaySequence != null) {
+                sequences.add(gameplaySequence)
+                gameplayIndex = 1
+            } else {
+                gameplayIndex = -1
+            }
+        }
+
+        // 5. Music Sequence
         // Skipped when muted: setRemoveVideo(true) + setRemoveAudio(true) trips
         // EditedMediaItem's "Audio and video cannot both be removed" check and
         // fails the whole export. A silent track adds nothing anyway.
@@ -178,10 +234,11 @@ class TransformerExportTask(
             )
         }
 
-        // 5. Global Effects (Resolution + FPS + Subtitles + Watermark)
+        // 6. Global Effects (Resolution + FPS + Subtitles + Watermark)
         val compositionEffects = mutableListOf<Effect>()
 
-        // Apply requested resolution
+        // Single-stream exports are scaled to fit (letterboxed) here. With a
+        // compositor the canvas is already the output size, so this is a no-op.
         compositionEffects.add(
             Presentation.createForWidthAndHeight(
                 config.width,
@@ -190,15 +247,21 @@ class TransformerExportTask(
             )
         )
 
-        // Apply requested frame rate
         compositionEffects.add(FrameDropEffect.createDefaultFrameDropEffect(config.fps.toFloat()))
 
         // Subtitle timings are absolute positions in the source video, but
         // clipping re-bases the composition timeline to zero, so they have to be
-        // shifted by the trim offset or every caption lands late.
-        val trimStartMs = trimStartUs / 1000L
-        val trimEndMs = if (isTrimmed) trimEndUs / 1000L else Long.MAX_VALUE
-        val shiftedSubtitles = timeline.subtitles.mapNotNull { it.shiftedInto(trimStartMs, trimEndMs) }
+        // shifted by the trim offset or every caption lands late. Captions are
+        // first limited to the subtitle track's own range.
+        val subRangeStartMs = (config.subtitleStartFrac * totalDurationUs / 1000L).toLong()
+        val subRangeEndMs = if (config.subtitleEndFrac >= 1f) {
+            Long.MAX_VALUE
+        } else {
+            (config.subtitleEndFrac * totalDurationUs / 1000L).toLong()
+        }
+        val shiftedSubtitles = timeline.subtitles
+            .mapNotNull { clipSubtitleToRange(it, subRangeStartMs, subRangeEndMs) }
+            .mapNotNull { it.shiftedInto(trimStartMs, trimEndMs) }
 
         // The watermark spans the whole output, so it is added after shifting.
         val subtitles = if (config.isPro) {
@@ -211,10 +274,32 @@ class TransformerExportTask(
             compositionEffects.add(createSubtitleEffect(subtitles))
         }
 
-        val composition = Composition.Builder(sequences)
-            .setHdrMode(Composition.HDR_MODE_KEEP_HDR)
+        val compositionBuilder = Composition.Builder(sequences)
+            // The compositor cannot mix HDR inputs, and an H.264 encoder cannot
+            // carry HDR, so always tone-map to SDR.
+            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
             .setEffects(Effects(ImmutableList.of(), ImmutableList.copyOf(compositionEffects)))
-            .build()
+        if (gameplayEnabled) {
+            val gpVisibleStartUs = (config.gameplayStartFrac * totalDurationUs).toLong() - trimStartUs
+            val gpVisibleEndUs = if (config.gameplayEndFrac >= 1f) {
+                Long.MAX_VALUE
+            } else {
+                (config.gameplayEndFrac * totalDurationUs).toLong() - trimStartUs
+            }
+            compositionBuilder.setVideoCompositorSettings(
+                LayoutCompositorSettings(
+                    outputWidth = config.width,
+                    outputHeight = config.height,
+                    mainIndex = mainIndex,
+                    mainRegion = regions.main,
+                    gameplayIndex = gameplayIndex,
+                    gameplayRegion = checkNotNull(regions.gameplay),
+                    gameplayVisibleStartUs = gpVisibleStartUs,
+                    gameplayVisibleEndUs = gpVisibleEndUs
+                )
+            )
+        }
+        val composition = compositionBuilder.build()
 
         // Start polling progress in a separate coroutine
         val progressJob = launch {
@@ -239,11 +324,11 @@ class TransformerExportTask(
                 }
             }
             transformer.addListener(listener)
-            
+
             continuation.invokeOnCancellation {
                 transformer.cancel()
             }
-            
+
             transformer.start(composition, outputPath)
         }
 
@@ -257,35 +342,6 @@ class TransformerExportTask(
             processor.putChannelMixingMatrix(ChannelMixingMatrix.create(i, i).scaleBy(volume))
         }
         return processor
-    }
-
-    private fun applyLayoutEffects(effects: MutableList<Effect>, layout: LayoutType, isMain: Boolean) {
-        // FULL_SCREEN needs no transform: the main video fills the frame and the
-        // gameplay sequence is not part of the composition at all.
-        if (layout == LayoutType.FULL_SCREEN) return
-        if (layout == LayoutType.PICTURE_IN_PICTURE && isMain) return
-
-        effects.add(MatrixTransformation { _ ->
-            val matrix = android.graphics.Matrix()
-            when (layout) {
-                LayoutType.FULL_SCREEN -> Unit
-                LayoutType.TOP_BOTTOM -> {
-                    matrix.postScale(1f, 0.5f)
-                    val translateY = if (isMain) 0.5f else -0.5f
-                    matrix.postTranslate(0f, translateY)
-                }
-                LayoutType.LEFT_RIGHT -> {
-                    matrix.postScale(0.5f, 1f)
-                    val translateX = if (isMain) -0.5f else 0.5f
-                    matrix.postTranslate(translateX, 0f)
-                }
-                LayoutType.PICTURE_IN_PICTURE -> {
-                    matrix.postScale(0.3f, 0.3f)
-                    matrix.postTranslate(0.6f, -0.6f)
-                }
-            }
-            matrix
-        })
     }
 
     private fun createSubtitleEffect(subtitles: List<Subtitle>): OverlayEffect {
@@ -362,15 +418,26 @@ class TransformerExportTask(
         heightFraction = 0.06f
     )
 
-    private fun getVideoDurationUs(uri: android.net.Uri): Long {
+    private fun probeVideo(uri: android.net.Uri): VideoInfo? {
         val retriever = android.media.MediaMetadataRetriever()
         return try {
             retriever.setDataSource(context, uri)
-            val durationStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
-            (durationStr?.toLongOrNull() ?: 0L) * 1000L
+            fun key(k: Int) = retriever.extractMetadata(k)?.toIntOrNull() ?: 0
+            val rotation = key(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+            val rawWidth = key(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            val rawHeight = key(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            val swap = rotation == 90 || rotation == 270
+            val durationMs = retriever
+                .extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            VideoInfo(
+                width = if (swap) rawHeight else rawWidth,
+                height = if (swap) rawWidth else rawHeight,
+                durationUs = durationMs * 1000L
+            )
         } catch (e: Exception) {
-            android.util.Log.e("TransformerExport", "Failed to get duration for $uri", e)
-            0L
+            android.util.Log.e("TransformerExport", "Failed to probe $uri", e)
+            null
         } finally {
             retriever.release()
         }
@@ -387,6 +454,121 @@ class TransformerExportTask(
         fun Subtitle.shiftedInto(trimStartMs: Long, trimEndMs: Long): Subtitle? =
             shiftSubtitleIntoTrim(this, trimStartMs, trimEndMs)
     }
+}
+
+internal data class VideoInfo(val width: Int, val height: Int, val durationUs: Long)
+
+/** A layout region: centre in NDC (-1..1, y up) and size as a fraction of the canvas. */
+internal data class LayoutRegion(
+    val centerX: Float,
+    val centerY: Float,
+    val widthFrac: Float,
+    val heightFrac: Float
+)
+
+internal data class LayoutRegions(val main: LayoutRegion, val gameplay: LayoutRegion?)
+
+private val FULL_FRAME = LayoutRegion(0f, 0f, 1f, 1f)
+
+/** Mirrors the regions used by the editor preview (LayoutMatrixCalculator). */
+internal fun layoutRegions(layout: LayoutType): LayoutRegions = when (layout) {
+    LayoutType.FULL_SCREEN -> LayoutRegions(FULL_FRAME, null)
+    LayoutType.TOP_BOTTOM -> LayoutRegions(
+        LayoutRegion(0f, 0.5f, 1f, 0.5f),
+        LayoutRegion(0f, -0.5f, 1f, 0.5f)
+    )
+    LayoutType.LEFT_RIGHT -> LayoutRegions(
+        LayoutRegion(-0.5f, 0f, 0.5f, 1f),
+        LayoutRegion(0.5f, 0f, 0.5f, 1f)
+    )
+    LayoutType.PICTURE_IN_PICTURE -> LayoutRegions(
+        FULL_FRAME,
+        LayoutRegion(0.6f, -0.6f, 0.3f, 0.3f)
+    )
+}
+
+/**
+ * Largest size with the video's aspect ratio that fits inside [region] of a
+ * [canvasWidth] x [canvasHeight] frame. Unknown dimensions fill the region.
+ */
+internal fun fitInto(
+    video: VideoInfo?,
+    region: LayoutRegion,
+    canvasWidth: Int,
+    canvasHeight: Int
+): Size {
+    val regionW = (region.widthFrac * canvasWidth).toInt().coerceAtLeast(2)
+    val regionH = (region.heightFrac * canvasHeight).toInt().coerceAtLeast(2)
+    if (video == null || video.width <= 0 || video.height <= 0) return Size(regionW, regionH)
+    val scale = minOf(regionW.toFloat() / video.width, regionH.toFloat() / video.height)
+    return Size(
+        (video.width * scale).toInt().coerceIn(2, regionW),
+        (video.height * scale).toInt().coerceIn(2, regionH)
+    )
+}
+
+/**
+ * Places the main and gameplay streams on an output-sized canvas, each centred
+ * in its layout region. The gameplay stream is hidden outside its visible range.
+ */
+internal class LayoutCompositorSettings(
+    private val outputWidth: Int,
+    private val outputHeight: Int,
+    private val mainIndex: Int,
+    private val mainRegion: LayoutRegion,
+    private val gameplayIndex: Int,
+    private val gameplayRegion: LayoutRegion,
+    private val gameplayVisibleStartUs: Long,
+    private val gameplayVisibleEndUs: Long
+) : VideoCompositorSettings {
+
+    override fun getOutputSize(inputSizes: List<Size>): Size = Size(outputWidth, outputHeight)
+
+    override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
+        val isGameplay = inputId == gameplayIndex
+        val region = if (isGameplay) gameplayRegion else mainRegion
+        val visible = !isGameplay ||
+            presentationTimeUs in gameplayVisibleStartUs..gameplayVisibleEndUs
+        return OverlaySettings.Builder()
+            .setBackgroundFrameAnchor(region.centerX, region.centerY)
+            .setAlphaScale(if (visible) 1f else 0f)
+            .build()
+    }
+}
+
+private fun isSoftwareCodec(info: android.media.MediaCodecInfo): Boolean =
+    if (android.os.Build.VERSION.SDK_INT >= 29) {
+        info.isSoftwareOnly
+    } else {
+        info.name.startsWith("OMX.google.") || info.name.startsWith("c2.android.")
+    }
+
+/** Encoders in the order to try them; software first when hardware is disabled. */
+private fun codecSelector(useHardware: Boolean): EncoderSelector =
+    if (useHardware) {
+        EncoderSelector.DEFAULT
+    } else {
+        EncoderSelector { mime ->
+            ImmutableList.copyOf(
+                EncoderSelector.DEFAULT.selectEncoderInfos(mime)
+                    .sortedBy { if (isSoftwareCodec(it)) 0 else 1 }
+            )
+        }
+    }
+
+private val softwareFirstDecoderSelector = MediaCodecSelector { mimeType, secure, tunneling ->
+    MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, secure, tunneling)
+        .sortedBy { if (it.hardwareAccelerated) 1 else 0 }
+}
+
+/** Limits [subtitle] to [rangeStartMs]..[rangeEndMs] without shifting it; null if fully outside. */
+internal fun clipSubtitleToRange(subtitle: Subtitle, rangeStartMs: Long, rangeEndMs: Long): Subtitle? {
+    if (subtitle.endTimeMs <= rangeStartMs) return null
+    if (rangeEndMs != Long.MAX_VALUE && subtitle.startTimeMs >= rangeEndMs) return null
+    return subtitle.copy(
+        startTimeMs = maxOf(subtitle.startTimeMs, rangeStartMs),
+        endTimeMs = if (rangeEndMs == Long.MAX_VALUE) subtitle.endTimeMs else minOf(subtitle.endTimeMs, rangeEndMs)
+    )
 }
 
 /**

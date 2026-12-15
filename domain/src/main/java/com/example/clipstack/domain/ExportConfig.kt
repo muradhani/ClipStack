@@ -15,6 +15,11 @@ data class ExportConfig(
     val musicVolume: Float = 0.5f,
     val trimStartFrac: Float = 0f,
     val trimEndFrac: Float = 1f,
+    // Visible range of the gameplay and subtitle tracks, as fractions of the main video.
+    val gameplayStartFrac: Float = 0f,
+    val gameplayEndFrac: Float = 1f,
+    val subtitleStartFrac: Float = 0f,
+    val subtitleEndFrac: Float = 1f,
     val useHardwareAcceleration: Boolean = true,
     val isPro: Boolean = false
 )
