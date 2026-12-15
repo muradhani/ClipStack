@@ -10,4 +10,6 @@ data class TrimSnapshot(
     val gameEnd: Float,
     val subStart: Float,
     val subEnd: Float,
+    /** Caption layout at the time of the snapshot; null when it was not captured. */
+    val subtitles: List<com.example.clipstack.domain.Subtitle>? = null,
 )

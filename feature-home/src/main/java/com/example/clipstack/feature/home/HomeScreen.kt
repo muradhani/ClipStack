@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import com.example.clipstack.common.ui.components.ReeloMark
 import com.example.clipstack.common.ui.theme.*
 import com.example.clipstack.domain.GameplayClip
+import com.example.clipstack.domain.LayoutType
 
 data class RecentProjectItem(
     val id: String,
@@ -53,6 +54,7 @@ data class RecentProjectItem(
 @Composable
 fun HomeScreen(
     onNewProject: () -> Unit,
+    onTemplateSelected: (LayoutType) -> Unit = { onNewProject() },
     onOpenSettings: () -> Unit,
     recentProjects: List<RecentProjectItem> = emptyList(),
     onOpenProject: (String) -> Unit = {},
@@ -203,12 +205,6 @@ fun HomeScreen(
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 16.sp
                     )
-                    Text(
-                        text = "See all",
-                        color = Violet,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
                 }
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(
@@ -216,12 +212,17 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     listOf(
-                        "Gameplay Split" to "Popular",
-                        "Travel Story" to "Trending",
-                        "Reaction Cam" to "New",
-                        "Tutorial Style" to ""
-                    ).forEach { (title, tag) ->
-                        TemplateCard(title = title, tag = tag, colors = colors, onClick = onNewProject)
+                        Triple("Gameplay Split", "Popular", LayoutType.TOP_BOTTOM),
+                        Triple("Travel Story", "Trending", LayoutType.FULL_SCREEN),
+                        Triple("Reaction Cam", "New", LayoutType.PICTURE_IN_PICTURE),
+                        Triple("Tutorial Style", "", LayoutType.LEFT_RIGHT),
+                    ).forEach { (title, tag, layout) ->
+                        TemplateCard(
+                            title = title,
+                            tag = tag,
+                            colors = colors,
+                            onClick = { onTemplateSelected(layout) },
+                        )
                     }
                 }
             }

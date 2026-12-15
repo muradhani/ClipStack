@@ -58,7 +58,7 @@ class ProjectSessionCoordinator(
 
         return ProjectRepository.SavedProject(
             id = projectId,
-            name = "Project",
+            name = projectName(mainUri),
             mainVideoUri = mainUri.toString(),
             gameplayVideoUri = timeline.gameplayVideo?.uri?.toString(),
             layout = timeline.layout.name,
@@ -94,6 +94,11 @@ class ProjectSessionCoordinator(
                 fallback
             }
         }
+    }
+
+    private fun projectName(mainUri: Uri): String {
+        val fileName = runCatching { resolveFileName(mainUri) }.getOrNull().orEmpty()
+        return fileName.substringBeforeLast('.').ifBlank { "Project" }
     }
 
     private fun String.toLayoutTypeOrDefault(): LayoutType =

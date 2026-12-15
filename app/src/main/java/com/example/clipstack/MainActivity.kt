@@ -27,7 +27,6 @@ import com.example.clipstack.feature.editor.EditorScreen
 import com.example.clipstack.feature.editor.AudioScreen
 import com.example.clipstack.feature.editor.AspectRatioScreen
 import com.example.clipstack.feature.editor.TranscriptionScreen
-import com.example.clipstack.feature.editor.SubtitleScreen
 import com.example.clipstack.feature.export.ExportController
 import com.example.clipstack.feature.export.ExportScreen
 import com.example.clipstack.feature.export.ExportViewModel
@@ -122,6 +121,8 @@ class MainActivity : ComponentActivity() {
                 val navController = rememberNavController()
                 // Tracks whether the picker is being opened for a gameplay video
                 var isPickingGameplay by rememberSaveable { mutableStateOf(false) }
+                // Layout chosen from a Home template, applied once the videos it needs are picked.
+                var pendingTemplateLayout by rememberSaveable { mutableStateOf<LayoutType?>(null) }
                 // Track the current main video URI for transcription
                 var currentVideoUri by rememberSaveable(stateSaver = UriSaver) {
                     mutableStateOf<Uri?>(null)
@@ -147,16 +148,19 @@ class MainActivity : ComponentActivity() {
                     composable("home") {
                         val recentProjects by projectRepository.recentProjects
                             .collectAsState(initial = emptyList())
+                        val startNewProject = { template: LayoutType? ->
+                            currentProjectId = UUID.randomUUID().toString()
+                            isPickingGameplay = false
+                            pendingTemplateLayout = template
+                            videoEngine.reset()
+                            // Export state is process-wide, so drop any
+                            // finished export from the previous project.
+                            ExportController.reset()
+                            navController.navigate("picker")
+                        }
                         HomeScreen(
-                            onNewProject = {
-                                currentProjectId = UUID.randomUUID().toString()
-                                isPickingGameplay = false
-                                videoEngine.reset()
-                                // Export state is process-wide, so drop any
-                                // finished export from the previous project.
-                                ExportController.reset()
-                                navController.navigate("picker")
-                            },
+                            onNewProject = { startNewProject(null) },
+                            onTemplateSelected = { layout -> startNewProject(layout) },
                             onOpenSettings = { navController.navigate("settings") },
                             recentProjects = recentProjects.map { p ->
                                 com.example.clipstack.feature.home.RecentProjectItem(
@@ -169,6 +173,7 @@ class MainActivity : ComponentActivity() {
                                 val project = recentProjects.find { it.id == projectId } ?: return@HomeScreen
                                 isLoadingProject = true
                                 currentProjectId = projectId
+                                pendingTemplateLayout = null
                                 val restored = projectSessionCoordinator.restoreProject(project)
                                 currentVideoUri = restored.videoUri
                                 videoFileName = restored.videoFileName
@@ -198,6 +203,7 @@ class MainActivity : ComponentActivity() {
                                                         // user then picks the main video, which leads
                                                         // to layout selection and the editor.
                                                         currentProjectId = UUID.randomUUID().toString()
+                                                        pendingTemplateLayout = null
                                                         currentVideoUri = null
                                                         isPickingGameplay = false
                                                         videoEngine.reset()
@@ -225,12 +231,30 @@ class MainActivity : ComponentActivity() {
                                 if (isPickingGameplay) {
                                     videoEngine.addGameplayVideo(item.uri)
                                     isPickingGameplay = false
-                                    navController.navigate("layout")
+                                    val template = pendingTemplateLayout
+                                    if (template != null) {
+                                        pendingTemplateLayout = null
+                                        videoEngine.setLayout(template)
+                                        navController.navigate("editor") { popUpTo("home") }
+                                    } else {
+                                        navController.navigate("layout")
+                                    }
                                 } else {
                                     currentVideoUri = item.uri
                                     videoEngine.loadVideo(item.uri)
                                     videoFileName = item.uri.lastPathSegment ?: "Project.mp4"
-                                    if (videoEngine.hasGameplayVideo()) {
+                                    val template = pendingTemplateLayout
+                                    if (template != null && !videoEngine.hasGameplayVideo() &&
+                                        template != LayoutType.FULL_SCREEN
+                                    ) {
+                                        // Template that needs a gameplay clip: ask for it next.
+                                        isPickingGameplay = true
+                                        navController.navigate("picker")
+                                    } else if (template != null) {
+                                        pendingTemplateLayout = null
+                                        videoEngine.setLayout(template)
+                                        navController.navigate("editor") { popUpTo("home") }
+                                    } else if (videoEngine.hasGameplayVideo()) {
                                         // Started from a library clip on Home: choose how the
                                         // two videos are arranged before opening the editor.
                                         navController.navigate("layout")
@@ -302,19 +326,6 @@ class MainActivity : ComponentActivity() {
                                         endTimeMs = seg.endMs
                                     )
                                 }
-                                navController.popBackStack()
-                            }
-                        )
-                    }
-                    composable("subtitles") {
-                        SubtitleScreen(
-                            onBack = { navController.popBackStack() },
-                            onSave = { text, style, color, posY ->
-                                videoEngine.addSubtitle(
-                                    text = text,
-                                    color = color,
-                                    positionY = posY / 100f
-                                )
                                 navController.popBackStack()
                             }
                         )

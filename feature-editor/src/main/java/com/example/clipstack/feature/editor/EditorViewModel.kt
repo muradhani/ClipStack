@@ -31,6 +31,8 @@ class EditorViewModel(
     /** Offset between touch point and start handle at drag start (for MOVE mode). */
     private var dragTouchOffset: Float = 0f
 
+    private var pendingSubtitleSnapshot: com.example.clipstack.domain.editor.TrimSnapshot? = null
+
     init {
         initializeState()
         observePlaybackState()
@@ -208,12 +210,12 @@ class EditorViewModel(
     }
 
     private fun handleUndo() {
-        val snap = undoRedoManager.undo(_uiState.value.toTrimSnapshot()) ?: return
+        val snap = undoRedoManager.undo(currentSnapshot()) ?: return
         applySnapshot(snap)
     }
 
     private fun handleRedo() {
-        val snap = undoRedoManager.redo(_uiState.value.toTrimSnapshot()) ?: return
+        val snap = undoRedoManager.redo(currentSnapshot()) ?: return
         applySnapshot(snap)
     }
     
@@ -222,6 +224,7 @@ class EditorViewModel(
         playbackController.applyTrimPreview()
         playbackController.setTrackRangeFraction(TrackType.GAME, snap.gameStart, snap.gameEnd)
         playbackController.setTrackRangeFraction(TrackType.SUB, snap.subStart, snap.subEnd)
+        snap.subtitles?.let { playbackController.setSubtitles(it) }
         val duration = playbackController.getDurationMs()
         val pos = (snap.mainStart * duration).toLong()
         reduce {
@@ -291,6 +294,7 @@ class EditorViewModel(
     }
 
     private fun handleSubtitleTransformStart() {
+        pendingSubtitleSnapshot = currentSnapshot()
         val pos = playbackController.getActiveSubtitlePos()
         val size = playbackController.getActiveSubtitleSize()
         reduce { 
@@ -303,6 +307,12 @@ class EditorViewModel(
     }
 
     private fun handleSubtitleTransform(deltaX: Float, deltaY: Float, scaleFactor: Float) {
+        // Recorded on the first real change so a plain tap leaves no no-op undo step.
+        pendingSubtitleSnapshot?.let {
+            undoRedoManager.save(it)
+            pendingSubtitleSnapshot = null
+            reduce { copy(canUndo = undoRedoManager.canUndo, canRedo = undoRedoManager.canRedo) }
+        }
         playbackController.updateSubtitleTransform(deltaX, deltaY, scaleFactor)
         val pos = playbackController.getActiveSubtitlePos()
         val size = playbackController.getActiveSubtitleSize()
@@ -315,6 +325,7 @@ class EditorViewModel(
     }
 
     private fun handleSubtitleTransformEnd() {
+        pendingSubtitleSnapshot = null
         reduce { copy(isTransformingSubtitle = false, activeSubtitlePos = null, activeSubtitleSize = null) }
     }
 
@@ -396,8 +407,11 @@ class EditorViewModel(
         _uiState.update(transform)
     }
 
+    private fun currentSnapshot() =
+        _uiState.value.toTrimSnapshot().copy(subtitles = playbackController.getSubtitles())
+
     private fun saveSnapshot() {
-        undoRedoManager.save(_uiState.value.toTrimSnapshot())
+        undoRedoManager.save(currentSnapshot())
         reduce { copy(canUndo = undoRedoManager.canUndo, canRedo = undoRedoManager.canRedo) }
     }
 

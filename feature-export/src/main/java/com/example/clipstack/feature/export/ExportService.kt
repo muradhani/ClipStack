@@ -12,12 +12,14 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.example.clipstack.data.SettingsRepository
 import com.example.clipstack.core.export.TransformerExportTask
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
@@ -215,7 +217,13 @@ class ExportService : Service() {
         return builder.build()
     }
 
-    private fun notifyTerminal(text: String) {
+    // The ongoing progress notification is required for a foreground service, but
+    // the completion/failure alert honours the user's Notifications setting.
+    private suspend fun notifyTerminal(text: String) {
+        val enabled = runCatching {
+            SettingsRepository(applicationContext).isNotificationsEnabled.first()
+        }.getOrDefault(true)
+        if (!enabled) return
         runCatching {
             notificationManager().notify(
                 TERMINAL_NOTIFICATION_ID,

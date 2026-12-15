@@ -38,6 +38,9 @@ interface PlaybackController {
     fun hasGameplayVideo(): Boolean
     fun hasSubtitles(): Boolean
 
+    fun getSubtitles(): List<com.example.clipstack.domain.Subtitle> = emptyList()
+    fun setSubtitles(subtitles: List<com.example.clipstack.domain.Subtitle>) {}
+
     fun updateSubtitleTransform(deltaX: Float, deltaY: Float, scaleFactor: Float)
     fun hitTestSubtitle(x: Float, y: Float): Boolean
     fun getActiveSubtitlePos(): Pair<Float, Float>?

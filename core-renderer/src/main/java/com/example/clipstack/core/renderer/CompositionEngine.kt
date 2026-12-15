@@ -91,6 +91,16 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         )
     }
 
+    override fun getSubtitles(): List<Subtitle> = timeline.subtitles
+
+    override fun setSubtitles(subtitles: List<Subtitle>) {
+        updateTimeline(
+            newTimeline = timeline.copy(subtitles = subtitles),
+            requiresRendererPreparation = false,
+            requiresAudioSync = false,
+        )
+    }
+
     override fun clearSubtitles() {
         updateTimeline(
             newTimeline = timeline.copy(subtitles = emptyList()),
@@ -127,22 +137,13 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
         mainVideoUri = uri
         playbackManager.reset()
         
-        // Pre-extract duration
-        val extractor = com.example.clipstack.core.media.VideoExtractor(context, uri)
-        val format = extractor.videoFormat
-        val durMs = if (format != null) {
-            val durationUs = format.takeIf { it.containsKey(android.media.MediaFormat.KEY_DURATION) }
-                ?.getLong(android.media.MediaFormat.KEY_DURATION)
-                ?: 0L
-            durationUs / 1000L
-        } else {
-            10000L // Fallback to 10s if extraction fails
-        }
-        extractor.release()
-
-        val newTimeline = timeline.copy(mainVideo = VideoClip("main_video_${uri.hashCode()}", uri, durMs, 0, 0))
+        // The duration is filled in off the main thread: opening the file header
+        // can block on slow or remote storage. Until then the renderer's own
+        // duration (available once prepared) is what getDurationMs() reports.
+        val newTimeline = timeline.copy(mainVideo = VideoClip("main_video_${uri.hashCode()}", uri, 0L, 0, 0))
         this.timeline = newTimeline
-        
+        compositionScope.launch { resolveMainDuration(uri) }
+
         // Force preparation if gl is already ready
         if (glReady) {
             runOnGLThread {
@@ -150,6 +151,26 @@ class CompositionEngine(private val context: Context) : BaseRenderer(), EditorEn
                 renderFrame()
             }
         }
+    }
+
+    private fun resolveMainDuration(uri: Uri) {
+        val extractor = com.example.clipstack.core.media.VideoExtractor(context, uri)
+        val durMs = try {
+            extractor.videoFormat
+                ?.takeIf { it.containsKey(android.media.MediaFormat.KEY_DURATION) }
+                ?.getLong(android.media.MediaFormat.KEY_DURATION)
+                ?.div(1000L)
+                ?: 10000L
+        } finally {
+            extractor.release()
+        }
+        synchronized(this) {
+            val main = timeline.mainVideo ?: return
+            if (main.uri != uri) return
+            timeline = timeline.copy(mainVideo = main.copy(durationMs = durMs, endTimeMs = durMs))
+        }
+        playbackManager.setDuration(getDurationMs())
+        publishPlaybackState()
     }
 
     override fun reset() {

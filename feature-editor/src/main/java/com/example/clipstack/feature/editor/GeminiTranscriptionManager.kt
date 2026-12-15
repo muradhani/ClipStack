@@ -2,6 +2,7 @@ package com.example.clipstack.feature.editor
 
 import android.content.Context
 import android.net.Uri
+import android.util.Base64
 import android.util.Log
 import com.google.ai.client.generativeai.GenerativeModel
 import com.google.ai.client.generativeai.type.BlockThreshold
@@ -14,23 +15,46 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONException
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 private const val TAG = "GeminiTranscription"
 
 /**
- * Injected at build time from `local.properties` (`GEMINI_API_KEY`) or the
- * `GEMINI_API_KEY` environment variable. Never hardcode a key here — the APK is
- * decompilable and any embedded key is effectively public.
- *
- * TODO: route transcription through a backend proxy so the key never ships in
- * the client at all. A build-time key is a stopgap, not a long-term answer.
+ * Production transcription goes through a backend proxy (`GEMINI_PROXY_URL`,
+ * reference implementation in `backend/gemini-proxy`) so no Gemini key ships in
+ * the APK. Debug builds may instead embed `GEMINI_API_KEY` from `local.properties`
+ * for local development; release builds never contain it.
  */
+private val GEMINI_PROXY_URL: String = BuildConfig.GEMINI_PROXY_URL
 private val GEMINI_API_KEY: String = BuildConfig.GEMINI_API_KEY
+
+private const val SYSTEM_INSTRUCTION = "You are a professional transcriber. Transcribe the audio exactly as spoken into a JSON array. " +
+    "Detect the language automatically (e.g. Arabic, English). " +
+    "If Arabic, maintain the dialect (Ammiya). " +
+    "Each segment should be 3-7 words. Output ONLY the JSON array."
+
+private val TRANSCRIBE_PROMPT = """
+    Transcribe the audio provided. 
+    Detect the spoken language(s) automatically and transcribe in the language
+    actually spoken. Do not translate. If the speaker switches languages,
+    keep each part in its original language.
+    
+    Expected JSON format (timestamps in milliseconds from the start of the audio):
+    [
+      {"text": "first few words", "start_ms": 0, "end_ms": 1500},
+      {"text": "next few words", "start_ms": 1500, "end_ms": 3000}
+    ]
+    
+    Transcribe EVERY word spoken. Do not skip any part of the audio.
+    If there is no speech, return an empty array: [].
+""".trimIndent()
 
 /**
  * Returns canned segments instead of calling Gemini. Wired to a build config
@@ -57,12 +81,7 @@ class GeminiTranscriptionManager(private val context: Context) {
                 SafetySetting(HarmCategory.SEXUALLY_EXPLICIT, BlockThreshold.NONE),
                 SafetySetting(HarmCategory.DANGEROUS_CONTENT, BlockThreshold.NONE)
             ),
-            systemInstruction = content {
-                text("You are a professional transcriber. Transcribe the audio exactly as spoken into a JSON array. " +
-                     "Detect the language automatically (e.g. Arabic, English). " +
-                     "If Arabic, maintain the dialect (Ammiya). " +
-                     "Each segment should be 3-7 words. Output ONLY the JSON array.")
-            }
+            systemInstruction = content { text(SYSTEM_INSTRUCTION) }
         )
     }
 
@@ -79,8 +98,8 @@ class GeminiTranscriptionManager(private val context: Context) {
             )
         }
 
-        if (GEMINI_API_KEY.isBlank()) {
-            Log.e(TAG, "No Gemini API key configured")
+        if (GEMINI_PROXY_URL.isBlank() && GEMINI_API_KEY.isBlank()) {
+            Log.e(TAG, "No transcription proxy or key configured")
             throw GeminiTranscriptionException(
                 "Automatic captions are unavailable because no transcription key is configured."
             )
@@ -101,27 +120,17 @@ class GeminiTranscriptionManager(private val context: Context) {
 
         onProgress("Gemini is analyzing audio...", 0.8f)
 
-        val prompt = """
-            Transcribe the audio provided. 
-            Detect the spoken language(s) automatically and transcribe in the language
-            actually spoken. Do not translate. If the speaker switches languages,
-            keep each part in its original language.
-            
-            Expected JSON format (timestamps in milliseconds from the start of the audio):
-            [
-              {"text": "first few words", "start_ms": 0, "end_ms": 1500},
-              {"text": "next few words", "start_ms": 1500, "end_ms": 3000}
-            ]
-            
-            Transcribe EVERY word spoken. Do not skip any part of the audio.
-            If there is no speech, return an empty array: [].
-        """.trimIndent()
+        if (GEMINI_PROXY_URL.isNotBlank()) {
+            val segments = parseGeminiResponse(extractJsonArray(requestViaProxy(audioBytes)))
+            Log.d(TAG, "Parsed ${segments.size} segments via proxy")
+            return@withContext segments
+        }
 
         val response = try {
             model.generateContent(
                 content {
                     blob("audio/wav", audioBytes)
-                    text(prompt)
+                    text(TRANSCRIBE_PROMPT)
                 }
             )
         } catch (error: SerializationException) {
@@ -145,17 +154,45 @@ class GeminiTranscriptionManager(private val context: Context) {
             throw GeminiTranscriptionException("Gemini did not return transcription text (reason: $blockReason).")
         }
 
-        val startIndex = jsonText.indexOf("[")
-        val endIndex = jsonText.lastIndexOf("]")
-        val cleanedJson = if (startIndex != -1 && endIndex != -1) {
-            jsonText.substring(startIndex, endIndex + 1)
-        } else {
-            jsonText
-        }
-
-        val segments = parseGeminiResponse(cleanedJson)
+        val segments = parseGeminiResponse(extractJsonArray(jsonText))
         Log.d(TAG, "Parsed ${segments.size} segments")
         segments
+    }
+
+    private fun extractJsonArray(text: String): String {
+        val startIndex = text.indexOf("[")
+        val endIndex = text.lastIndexOf("]")
+        return if (startIndex != -1 && endIndex != -1) text.substring(startIndex, endIndex + 1) else text
+    }
+
+    /** POSTs the WAV to the proxy, which owns the Gemini key, prompt and model. */
+    private fun requestViaProxy(wav: ByteArray): String {
+        val body = JSONObject()
+            .put("mime", "audio/wav")
+            .put("audio", Base64.encodeToString(wav, Base64.NO_WRAP))
+            .toString()
+        val connection = URL(GEMINI_PROXY_URL).openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 120_000
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.outputStream.use { it.write(body.toByteArray()) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                Log.e(TAG, "Proxy returned $code: $text")
+                throw GeminiTranscriptionException("Transcription service error ($code).")
+            }
+            return text
+        } catch (error: IOException) {
+            Log.e(TAG, "Proxy request failed", error)
+            throw GeminiTranscriptionException("Could not reach the transcription service.", error)
+        } finally {
+            connection.disconnect()
+        }
     }
 
     private fun createWavPayload(audioData: List<ByteArray>): ByteArray {
